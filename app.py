@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
+from flask import Flask, request, jsonify, render_template_string, session, redirect
 from datetime import datetime, timedelta, timezone
 import calendar
 import os
@@ -12,7 +12,6 @@ from google.oauth2.service_account import Credentials
 app = Flask(__name__)
 app.secret_key = 'shift_app_secret_key'
 
-# 日本標準時 (JST)
 JST = timezone(timedelta(hours=+9), 'JST')
 
 def get_now_jst():
@@ -25,30 +24,19 @@ def get_business_date(dt):
     return dt.strftime('%Y-%m-%d')
 
 def round_time_30min(time_str, mode='in'):
-    """
-    30分単位丸め
-    mode='in' : 切り上げ (例 16:50 -> 17:00, 17:01 -> 17:30)
-    mode='out': 切り捨て (例 23:25 -> 23:00, 23:45 -> 23:30)
-    """
+    """30分単位丸め（in: 切り上げ / out: 切り捨て）"""
     if not time_str or ':' not in time_str:
         return ''
     try:
         h, m = map(int, time_str.split(':'))
         total_mins = h * 60 + m
-        if mode == 'in':
-            rounded = math.ceil(total_mins / 30.0) * 30
-        else:
-            rounded = math.floor(total_mins / 30.0) * 30
-        rh = (rounded // 60) % 24
-        rm = rounded % 60
-        return f"{rh:02d}:{rm:02d}"
+        rounded = (math.ceil(total_mins / 30.0) if mode == 'in' else math.floor(total_mins / 30.0)) * 30
+        return f"{(rounded // 60) % 24:02d}:{rounded % 60:02d}"
     except:
         return time_str
 
 def calc_work_minutes(time_range):
-    """
-    '17:00-02:30' のような時間範囲から実働分数を計算（深夜5時までの日付またぎ対応）
-    """
+    """'17:00-02:30' のような時間範囲から実働分数を計算（深夜5時対応）"""
     if not time_range or '-' not in time_range:
         return 0
     try:
@@ -72,15 +60,14 @@ DEFAULT_SHOPS = [
 
 DATA_FILE = 'shift_data.json'
 SPREADSHEET_NAME = 'shift_database'
+SHEET_NAMES = ["Staff", "Settings", "Wishes", "Shifts", "Published", "Actual", "TimeClock"]
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/drive']
 
 try:
     if 'GOOGLE_CREDENTIALS_JSON' in os.environ:
-        creds_dict = json.loads(os.environ['GOOGLE_CREDENTIALS_JSON'])
-        creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
+        creds = Credentials.from_service_account_info(json.loads(os.environ['GOOGLE_CREDENTIALS_JSON']), scopes=SCOPES)
     else:
         creds = Credentials.from_service_account_file('credentials.json', scopes=SCOPES)
-
     gc = gspread.authorize(creds)
     sheet = gc.open(SPREADSHEET_NAME)
     print("✅ Google Sheets に正常に接続しました")
@@ -89,14 +76,14 @@ except Exception as e:
     sheet = None
 
 def get_ws(title, cols=10):
-    if sheet is None: return None
+    if sheet is None:
+        return None
     try:
         return sheet.worksheet(title)
     except gspread.exceptions.WorksheetNotFound:
         return sheet.add_worksheet(title=title, rows=2000, cols=cols)
 
 def rows_to_dicts(rows):
-    """2次元配列（1行目ヘッダー）を辞書のリストに変換する"""
     if not rows or len(rows) < 2:
         return []
     headers = [str(h).strip() for h in rows[0]]
@@ -104,15 +91,10 @@ def rows_to_dicts(rows):
     for row in rows[1:]:
         if not any(str(cell).strip() for cell in row):
             continue
-        item = {}
-        for i, h in enumerate(headers):
-            if h:
-                item[h] = str(row[i]) if i < len(row) else ''
-        result.append(item)
+        result.append({h: (str(row[i]) if i < len(row) else '') for i, h in enumerate(headers) if h})
     return result
 
 def get_next_staff_code(db_dict):
-    """未使用の連番シフト番号（101〜）を発行する"""
     used = {str(info.get('staff_code', '')).strip() for info in db_dict.values()}
     num = 101
     while str(num) in used:
@@ -121,16 +103,12 @@ def get_next_staff_code(db_dict):
 
 default_data = {
     'shops': DEFAULT_SHOPS,
-    'current_shop_id': 'shop1',
     'staffs_db': {},
     'required_settings': {
-        '月': {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1},
-        '火': {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1},
-        '水': {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1},
-        '木': {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1},
-        '金': {'K (キッチン)': 3, 'F (フロント)': 3, 'Y (やきば)': 2},
-        '土': {'K (キッチン)': 3, 'F (フロント)': 3, 'Y (やきば)': 2},
-        '日': {'K (キッチン)': 3, 'F (フロント)': 3, 'Y (やきば)': 2}
+        d: {'K (キッチン)': 3 if d in ['金', '土', '日'] else 2,
+            'F (フロント)': 3 if d in ['金', '土', '日'] else 2,
+            'Y (やきば)': 2 if d in ['金', '土', '日'] else 1}
+        for d in ['月', '火', '水', '木', '金', '土', '日']
     },
     'deadline_settings': {'deadline_first': '2026-11-15 23:59', 'deadline_second': '2026-11-30 23:59'},
     'wishes_data': [],
@@ -147,20 +125,17 @@ def load_data():
     if sheet:
         with load_lock:
             try:
-                sheet_names = ["Staff", "Settings", "Wishes", "Shifts", "Published", "Actual", "TimeClock"]
                 try:
-                    batch_res = sheet.values_batch_get(sheet_names)
+                    batch_res = sheet.values_batch_get(SHEET_NAMES)
                     value_ranges = batch_res.get('valueRanges', [])
                 except Exception:
-                    for name in sheet_names:
+                    for name in SHEET_NAMES:
                         get_ws(name)
-                    batch_res = sheet.values_batch_get(sheet_names)
+                    batch_res = sheet.values_batch_get(SHEET_NAMES)
                     value_ranges = batch_res.get('valueRanges', [])
 
                 def get_sheet_records(idx):
-                    if idx < len(value_ranges):
-                        return rows_to_dicts(value_ranges[idx].get('values', []))
-                    return []
+                    return rows_to_dicts(value_ranges[idx].get('values', [])) if idx < len(value_ranges) else []
 
                 staff_recs = get_sheet_records(0)
                 set_recs = get_sheet_records(1)
@@ -171,64 +146,58 @@ def load_data():
                 timeclock_logs = get_sheet_records(6)
 
                 loaded_staffs = {}
-                if staff_recs:
-                    for r in staff_recs:
-                        r_clean = {str(k).strip(): v for k, v in r.items()}
-                        name = str(r_clean.get('name', '')).strip()
-                        if not name: continue
-                        try:
-                            wage = int(r_clean.get('wage', 1100))
-                        except:
-                            wage = 1100
-                        
-                        raw_pass = str(r_clean.get('password', '0000')).strip()
-                        if raw_pass == '0' or raw_pass == '':
-                            raw_pass = '0000'
+                for r in staff_recs:
+                    rc = {str(k).strip(): v for k, v in r.items()}
+                    name = str(rc.get('name', '')).strip()
+                    if not name:
+                        continue
+                    try:
+                        wage = int(rc.get('wage', 1100))
+                    except:
+                        wage = 1100
+                    raw_pass = str(rc.get('password', '0000')).strip()
+                    if raw_pass in ('0', ''):
+                        raw_pass = '0000'
+                    code = str(rc.get('staff_code', '')).strip() or get_next_staff_code(loaded_staffs)
+                    loaded_staffs[name] = {
+                        'password': raw_pass,
+                        'hourly_wage': wage,
+                        'default_position': str(rc.get('position', '')),
+                        'shop_id': str(rc.get('shop_id', 'shop1')).strip(),
+                        'staff_code': code
+                    }
 
-                        code = str(r_clean.get('staff_code', '')).strip()
-                        if not code:
-                            code = get_next_staff_code(loaded_staffs)
-
-                        loaded_staffs[name] = {
-                            'password': raw_pass,
-                            'hourly_wage': wage,
-                            'default_position': str(r_clean.get('position', '')),
-                            'shop_id': str(r_clean.get('shop_id', 'shop1')).strip(),
-                            'staff_code': code
-                        }
-                else:
-                    loaded_staffs = default_data['staffs_db']
-
-                shops = default_data['shops']
-                deadline_settings = default_data['deadline_settings'].copy()
-                admin_credentials = default_data['admin_credentials'].copy()
-                req_settings = default_data['required_settings'].copy()
+                shops_list = default_data['shops']
+                dl_settings = default_data['deadline_settings'].copy()
+                adm_creds = default_data['admin_credentials'].copy()
+                req_settings = {k: dict(v) for k, v in default_data['required_settings'].items()}
 
                 if set_recs:
-                    set_dict = {str(r['key']): str(r['value']) for r in set_recs if 'key' in r and 'value' in r}
-                    if 'shops_json' in set_dict: shops = json.loads(set_dict['shops_json'])
-                    if 'deadline_first' in set_dict: deadline_settings['deadline_first'] = set_dict['deadline_first']
-                    if 'deadline_second' in set_dict: deadline_settings['deadline_second'] = set_dict['deadline_second']
-                    if 'admin_password' in set_dict: admin_credentials['password'] = set_dict['admin_password']
-                    if 'clock_pin' in set_dict: admin_credentials['clock_pin'] = set_dict['clock_pin']
-                    if 'required_settings' in set_dict: req_settings = json.loads(set_dict['required_settings'])
+                    sd = {str(r['key']): str(r['value']) for r in set_recs if 'key' in r and 'value' in r}
+                    if 'shops_json' in sd: shops_list = json.loads(sd['shops_json'])
+                    if 'deadline_first' in sd: dl_settings['deadline_first'] = sd['deadline_first']
+                    if 'deadline_second' in sd: dl_settings['deadline_second'] = sd['deadline_second']
+                    if 'admin_password' in sd: adm_creds['password'] = sd['admin_password']
+                    if 'clock_pin' in sd: adm_creds['clock_pin'] = sd['clock_pin']
+                    if 'required_settings' in sd: req_settings = json.loads(sd['required_settings'])
 
-                for data_list in [wishes_data, shifts_data, published_shifts_data, actual_shifts_data, timeclock_logs]:
-                    for d in data_list: 
+                for lst in [wishes_data, shifts_data, published_shifts_data, actual_shifts_data, timeclock_logs]:
+                    for d in lst:
                         d.update((str(k).strip(), str(v)) for k, v in d.items())
-                        if 'shop_id' not in d or not d['shop_id']: d['shop_id'] = 'shop1'
+                        if not d.get('shop_id'):
+                            d['shop_id'] = 'shop1'
 
                 return {
-                    'shops': shops,
+                    'shops': shops_list,
                     'staffs_db': loaded_staffs,
                     'required_settings': req_settings,
-                    'deadline_settings': deadline_settings,
+                    'deadline_settings': dl_settings,
                     'wishes_data': wishes_data,
                     'shifts_data': shifts_data,
                     'published_shifts_data': published_shifts_data,
                     'actual_shifts_data': actual_shifts_data,
                     'timeclock_logs': timeclock_logs,
-                    'admin_credentials': admin_credentials
+                    'admin_credentials': adm_creds
                 }
             except Exception as e:
                 print("⚠️ スプレッドシート読み込みエラー:", e)
@@ -242,51 +211,49 @@ def load_data():
                     if not info.get('staff_code'):
                         info['staff_code'] = get_next_staff_code(sdb)
                 return data
-        except: pass
+        except:
+            pass
     return default_data
 
 save_lock = threading.Lock()
+dirty_lock = threading.Lock()
+dirty_sheets = set()
+flush_timer = None
 last_saved_str = "未保存"
 
-def write_to_sheets(data_copy):
-    global last_saved_str
-    if sheet is None: return
-    with save_lock:
-        try:
-            def update_ws(title, rows):
-                ws = get_ws(title)
-                ws.clear()
-                if rows: ws.update(values=rows, range_name='A1')
+def build_sheet_rows(title, data_copy):
+    def build_rows(headers, data_list):
+        return [headers] + [[d.get(h, '') for h in headers] for d in data_list]
 
-            staff_rows = [['name', 'password', 'wage', 'position', 'shop_id', 'staff_code']] + [
-                [name, info['password'], info['hourly_wage'], info['default_position'], info.get('shop_id', 'shop1'), info.get('staff_code', '')]
-                for name, info in data_copy['staffs_db'].items()
-            ]
-            update_ws("Staff", staff_rows)
+    if title == "Staff":
+        return [['name', 'password', 'wage', 'position', 'shop_id', 'staff_code']] + [
+            [name, info['password'], info['hourly_wage'], info['default_position'], info.get('shop_id', 'shop1'), info.get('staff_code', '')]
+            for name, info in data_copy['staffs_db'].items()
+        ]
+    elif title == "Settings":
+        return [
+            ['key', 'value'],
+            ['shops_json', json.dumps(data_copy['shops'], ensure_ascii=False)],
+            ['required_settings', json.dumps(data_copy['required_settings'], ensure_ascii=False)],
+            ['deadline_first', data_copy['deadline_settings']['deadline_first']],
+            ['deadline_second', data_copy['deadline_settings']['deadline_second']],
+            ['admin_password', data_copy['admin_credentials']['password']],
+            ['clock_pin', data_copy['admin_credentials'].get('clock_pin', '0000')]
+        ]
+    elif title == "Wishes":
+        return build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['wishes_data'])
+    elif title == "Shifts":
+        return build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['shifts_data'])
+    elif title == "Published":
+        return build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['published_shifts_data'])
+    elif title == "Actual":
+        return build_rows(['shop_id', 'staff_name', 'date', 'status', 'time'], data_copy['actual_shifts_data'])
+    elif title == "TimeClock":
+        return build_rows(['id', 'shop_id', 'staff_name', 'date', 'clock_in', 'clock_out', 'rounded_in', 'rounded_out', 'approved'], data_copy['timeclock_logs'])
+    return []
 
-            set_rows = [
-                ['key', 'value'],
-                ['shops_json', json.dumps(data_copy['shops'], ensure_ascii=False)],
-                ['required_settings', json.dumps(data_copy['required_settings'], ensure_ascii=False)],
-                ['deadline_first', data_copy['deadline_settings']['deadline_first']],
-                ['deadline_second', data_copy['deadline_settings']['deadline_second']],
-                ['admin_password', data_copy['admin_credentials']['password']],
-                ['clock_pin', data_copy['admin_credentials'].get('clock_pin', '0000')]
-            ]
-            update_ws("Settings", set_rows)
-
-            def build_rows(headers, data_list): return [headers] + [[d.get(h, '') for h in headers] for d in data_list]
-            update_ws("Wishes", build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['wishes_data']))
-            update_ws("Shifts", build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['shifts_data']))
-            update_ws("Published", build_rows(['shop_id', 'staff_name', 'date', 'shift', 'time'], data_copy['published_shifts_data']))
-            update_ws("Actual", build_rows(['shop_id', 'staff_name', 'date', 'status', 'time'], data_copy['actual_shifts_data']))
-            update_ws("TimeClock", build_rows(['id', 'shop_id', 'staff_name', 'date', 'clock_in', 'clock_out', 'rounded_in', 'rounded_out', 'approved'], data_copy['timeclock_logs']))
-            last_saved_str = get_now_jst().strftime('%H:%M:%S')
-        except Exception as e:
-            print("⚠️ 保存エラー:", e)
-
-def save_data(immediate=True):
-    data = {
+def get_snapshot():
+    return {
         'shops': list(shops),
         'staffs_db': {k: dict(v) for k, v in staffs_db.items()},
         'required_settings': {k: dict(v) for k, v in required_settings.items()},
@@ -298,58 +265,92 @@ def save_data(immediate=True):
         'timeclock_logs': [dict(x) for x in timeclock_logs],
         'admin_credentials': dict(admin_credentials)
     }
+
+def flush_dirty_sheets():
+    global last_saved_str
+    if sheet is None:
+        return
+    with save_lock:
+        with dirty_lock:
+            targets = list(dirty_sheets)
+            dirty_sheets.clear()
+        if not targets:
+            return
+        data_copy = get_snapshot()
+        try:
+            clear_ranges = [f"{t}!A1:Z5000" for t in targets]
+            batch_data = [{'range': f"{t}!A1", 'values': build_sheet_rows(t, data_copy)} for t in targets]
+            sheet.values_batch_clear({'ranges': clear_ranges})
+            sheet.values_batch_update({'valueInputOption': 'RAW', 'data': batch_data})
+            last_saved_str = get_now_jst().strftime('%H:%M:%S')
+        except Exception as e:
+            print("⚠️ バッチ保存エラー:", e)
+            with dirty_lock:
+                dirty_sheets.update(targets)
+
+def save_data(immediate=True, targets=None):
+    global flush_timer
+    data = get_snapshot()
     try:
-        with open(DATA_FILE, 'w', encoding='utf-8') as f: json.dump(data, f, ensure_ascii=False, indent=4)
-    except: pass
+        with open(DATA_FILE, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except:
+        pass
+
+    target_list = targets if targets else SHEET_NAMES
+    with dirty_lock:
+        dirty_sheets.update(target_list)
+        if flush_timer is not None:
+            flush_timer.cancel()
+            flush_timer = None
 
     if immediate:
-        write_to_sheets(data)
+        flush_dirty_sheets()
     else:
-        threading.Thread(target=write_to_sheets, args=(data,), daemon=True).start()
+        with dirty_lock:
+            flush_timer = threading.Timer(0.35, flush_dirty_sheets)
+            flush_timer.daemon = True
+            flush_timer.start()
 
 app_data = load_data()
 shops = app_data.get('shops', default_data['shops'])
-staffs_db, required_settings, deadline_settings = app_data['staffs_db'], app_data['required_settings'], app_data['deadline_settings']
-wishes_data, shifts_data, published_shifts_data = app_data['wishes_data'], app_data['shifts_data'], app_data['published_shifts_data']
-actual_shifts_data, admin_credentials = app_data['actual_shifts_data'], app_data['admin_credentials']
+staffs_db = app_data['staffs_db']
+required_settings = app_data['required_settings']
+deadline_settings = app_data['deadline_settings']
+wishes_data = app_data['wishes_data']
+shifts_data = app_data['shifts_data']
+published_shifts_data = app_data['published_shifts_data']
+actual_shifts_data = app_data['actual_shifts_data']
+admin_credentials = app_data['admin_credentials']
 timeclock_logs = app_data.get('timeclock_logs', [])
 last_saved_str = get_now_jst().strftime('%H:%M:%S')
 
-def background_auto_sync():
+def refresh_global_data():
     global shops, staffs_db, required_settings, deadline_settings, wishes_data, shifts_data, published_shifts_data, actual_shifts_data, admin_credentials, timeclock_logs
+    with dirty_lock:
+        has_pending = len(dirty_sheets) > 0
+    if not save_lock.locked() and not has_pending:
+        new_data = load_data()
+        if new_data and new_data.get('staffs_db') is not None:
+            shops = new_data.get('shops', shops)
+            staffs_db = new_data['staffs_db']
+            required_settings = new_data['required_settings']
+            deadline_settings = new_data['deadline_settings']
+            wishes_data = new_data['wishes_data']
+            shifts_data = new_data['shifts_data']
+            published_shifts_data = new_data['published_shifts_data']
+            actual_shifts_data = new_data['actual_shifts_data']
+            admin_credentials = new_data['admin_credentials']
+            timeclock_logs = new_data.get('timeclock_logs', [])
+            return True
+    return False
+
+def background_auto_sync():
     while True:
-        time.sleep(120)
-        if not save_lock.locked():
-            new_data = load_data()
-            if new_data and new_data.get('staffs_db'):
-                shops = new_data.get('shops', shops)
-                staffs_db = new_data['staffs_db']
-                required_settings = new_data['required_settings']
-                deadline_settings = new_data['deadline_settings']
-                wishes_data = new_data['wishes_data']
-                shifts_data = new_data['shifts_data']
-                published_shifts_data = new_data['published_shifts_data']
-                actual_shifts_data = new_data['actual_shifts_data']
-                admin_credentials = new_data['admin_credentials']
-                timeclock_logs = new_data.get('timeclock_logs', [])
+        time.sleep(60)
+        refresh_global_data()
 
 threading.Thread(target=background_auto_sync, daemon=True).start()
-
-POSITIONS = ['K (キッチン)', 'F (フロント)', 'Y (やきば)']
-TIME_OPTIONS = (
-    [f"{h:02d}:{m:02d}" for h in range(9, 24) for m in [0, 30]] +
-    [f"{h:02d}:{m:02d}" for h in range(0, 6) for m in [0, 30] if not (h == 5 and m > 0)]
-)
-
-def format_time_display(time_str):
-    if not time_str or time_str == '-': return '時間指定なし'
-    if '-' in time_str:
-        parts = time_str.split('-')
-        start, end = parts[0], parts[1] if len(parts) > 1 else ''
-        if start and end: return f"{start}〜{end}"
-        elif start: return f"{start}〜"
-        elif end: return f"〜{end}"
-    return time_str
 
 def get_month_weeks(year, month):
     cal = calendar.Calendar(firstweekday=0)
@@ -361,7 +362,232 @@ def get_month_days(year, month):
     return days[:15], days[15:], f"{year}年{month}月"
 
 # ==========================================
-# テンプレート (HTML) - 管理者画面
+# 共通：時計ピッカー HTML / CSS / JS
+# ==========================================
+CLOCK_PICKER_PARTIAL = """
+<style>
+    .tp-trigger { display: inline-flex; align-items: center; justify-content: center; background: #262626; color: #E0E0E0; border: 1px solid #444; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; user-select: none; transition: border-color 0.15s, background 0.15s; }
+    .tp-trigger:hover { border-color: #D4AF37; background: #2f2f2f; }
+    .tp-trigger.has-val { color: #FFA726; font-weight: bold; border-color: #665218; }
+    .tp-cell-btn { font-size: 10px; padding: 2px 4px; min-width: 34px; }
+    .tp-form-btn { font-size: 13px; padding: 8px 10px; width: 100%; box-sizing: border-box; justify-content: space-between; }
+    .tp-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.82); z-index: 10000; justify-content: center; align-items: center; }
+    .tp-modal { background: #1E1E1E; border: 1px solid #D4AF37; border-radius: 14px; padding: 16px; width: 295px; box-shadow: 0 12px 30px rgba(0,0,0,0.9); text-align: center; }
+    .tp-mode-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+    .tp-mode-tab { flex: 1; padding: 6px; border-radius: 6px; background: #262626; color: #aaa; border: 1px solid #333; font-size: 12px; font-weight: bold; cursor: pointer; }
+    .tp-mode-tab.active { background: #D4AF37; color: #121212; border-color: #D4AF37; }
+    .tp-display { font-size: 26px; font-weight: bold; color: #FFA726; letter-spacing: 2px; margin: 4px 0 10px 0; font-variant-numeric: tabular-nums; }
+    .tp-display span { cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+    .tp-display span.active-part { background: rgba(212, 175, 55, 0.25); color: #D4AF37; }
+    .tp-face { position: relative; width: 230px; height: 230px; border-radius: 50%; background: #141414; border: 2px solid #333; margin: 0 auto 12px auto; }
+    .tp-center-dot { position: absolute; width: 8px; height: 8px; background: #D4AF37; border-radius: 50%; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 3; }
+    .tp-hand { position: absolute; top: 50%; left: 50%; height: 2px; background: #D4AF37; transform-origin: 0 50%; z-index: 2; pointer-events: none; transition: transform 0.15s, width 0.15s; }
+    .tp-num { position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; cursor: pointer; color: #E0E0E0; z-index: 4; transition: background 0.12s, color 0.12s; }
+    .tp-num.inner { width: 24px; height: 24px; margin: -12px 0 0 -12px; font-size: 10px; color: #64b5f6; }
+    .tp-num:hover { background: rgba(212,175,55,0.3); }
+    .tp-num.selected { background: #D4AF37; color: #121212; }
+    .tp-quick-grid { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin-bottom: 10px; }
+    .tp-quick-btn { padding: 4px 7px; font-size: 11px; background: #262626; color: #E0E0E0; border: 1px solid #444; border-radius: 4px; cursor: pointer; }
+    .tp-quick-btn:hover { border-color: #D4AF37; color: #D4AF37; }
+    .tp-actions { display: flex; gap: 6px; justify-content: space-between; }
+    .tp-actions button { flex: 1; padding: 7px; font-size: 12px; border-radius: 6px; }
+</style>
+
+<div id="clockPickerModal" class="tp-overlay" onclick="if(event.target===this) window.clockPicker.close()">
+    <div class="tp-modal">
+        <div id="tpTitle" style="font-size:12px; color:#aaa; margin-bottom:6px;">🕒 時間を選択</div>
+        <div id="tpRangeTabs" class="tp-mode-tabs" style="display:none;">
+            <button type="button" id="tpTabStart" class="tp-mode-tab active" onclick="window.clockPicker.switchTarget('start')">開始時間</button>
+            <button type="button" id="tpTabEnd" class="tp-mode-tab" onclick="window.clockPicker.switchTarget('end')">終了時間</button>
+        </div>
+        <div class="tp-display">
+            <span id="tpHourDisp" class="active-part" onclick="window.clockPicker.setStep('hour')">17</span>:<span id="tpMinDisp" onclick="window.clockPicker.setStep('min')">00</span>
+        </div>
+        <div id="tpFace" class="tp-face">
+            <div class="tp-center-dot"></div>
+            <div id="tpHand" class="tp-hand"></div>
+            <div id="tpNumbers"></div>
+        </div>
+        <div class="tp-quick-grid">
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('17:00')">17:00</button>
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('18:00')">18:00</button>
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('22:00')">22:00</button>
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('23:00')">23:00</button>
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('00:00')">00:00</button>
+            <button type="button" class="tp-quick-btn" onclick="window.clockPicker.quickSelect('02:00')">02:00</button>
+        </div>
+        <div class="tp-actions">
+            <button type="button" onclick="window.clockPicker.clearCurrent()" style="background:#444; color:#fff;">クリア</button>
+            <button type="button" onclick="window.clockPicker.close()" style="background:#555; color:#fff;">閉じる</button>
+            <button type="button" onclick="window.clockPicker.confirm()" style="background:#D4AF37; color:#121212;">決定</button>
+        </div>
+    </div>
+</div>
+
+<script>
+window.clockPicker = {
+    startInputId: null,
+    endInputId: null,
+    activeTarget: 'start',
+    step: 'hour',
+    selHour: 17,
+    selMin: 0,
+    onDoneCallback: null,
+
+    openRange: function(startId, endId, initialTarget, titleText, onDone) {
+        this.startInputId = startId;
+        this.endInputId = endId;
+        this.onDoneCallback = onDone || null;
+        document.getElementById('tpTitle').innerText = titleText || '🕒 時間を選択';
+        const tabs = document.getElementById('tpRangeTabs');
+        tabs.style.display = endId ? 'flex' : 'none';
+        this.switchTarget(initialTarget || 'start', true);
+        document.getElementById('clockPickerModal').style.display = 'flex';
+    },
+
+    switchTarget: function(target, keepOpen) {
+        if (!keepOpen && this.activeTarget !== target) {
+            this.applyToInput(this.activeTarget, `${String(this.selHour).padStart(2,'0')}:${String(this.selMin).padStart(2,'0')}`, false);
+        }
+        this.activeTarget = target;
+        document.getElementById('tpTabStart').classList.toggle('active', target === 'start');
+        document.getElementById('tpTabEnd').classList.toggle('active', target === 'end');
+
+        const inp = document.getElementById(target === 'start' ? this.startInputId : this.endInputId);
+        const curVal = inp ? inp.value : '';
+        if (curVal && curVal.includes(':')) {
+            const [h, m] = curVal.split(':').map(Number);
+            this.selHour = isNaN(h) ? (target === 'start' ? 17 : 23) : h;
+            this.selMin = isNaN(m) ? 0 : m;
+        } else {
+            this.selHour = (target === 'start') ? 17 : 23;
+            this.selMin = 0;
+        }
+        this.setStep('hour');
+    },
+
+    setStep: function(step) {
+        this.step = step;
+        document.getElementById('tpHourDisp').classList.toggle('active-part', step === 'hour');
+        document.getElementById('tpMinDisp').classList.toggle('active-part', step === 'min');
+        this.renderFace();
+    },
+
+    renderFace: function() {
+        document.getElementById('tpHourDisp').innerText = String(this.selHour).padStart(2, '0');
+        document.getElementById('tpMinDisp').innerText = String(this.selMin).padStart(2, '0');
+
+        const container = document.getElementById('tpNumbers');
+        const hand = document.getElementById('tpHand');
+        container.innerHTML = '';
+        const cx = 115, cy = 115;
+
+        if (this.step === 'hour') {
+            const outerHours = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+            const innerHours = [0, 1, 2, 3, 4, 5, 9, 10, 11];
+            const outerR = 92, innerR = 56;
+
+            outerHours.forEach((h, idx) => {
+                const deg = idx * 30 - 90;
+                const rad = deg * Math.PI / 180;
+                const el = document.createElement('div');
+                el.className = 'tp-num' + (this.selHour === h ? ' selected' : '');
+                el.style.left = (cx + outerR * Math.cos(rad)) + 'px';
+                el.style.top = (cy + outerR * Math.sin(rad)) + 'px';
+                el.innerText = h;
+                el.onclick = () => { this.selHour = h; this.setStep('min'); };
+                container.appendChild(el);
+            });
+
+            innerHours.forEach(h => {
+                const idx = h % 12;
+                const deg = idx * 30 - 90;
+                const rad = deg * Math.PI / 180;
+                const el = document.createElement('div');
+                el.className = 'tp-num inner' + (this.selHour === h ? ' selected' : '');
+                el.style.left = (cx + innerR * Math.cos(rad)) + 'px';
+                el.style.top = (cy + innerR * Math.sin(rad)) + 'px';
+                el.innerText = h === 0 ? '0(24)' : h;
+                el.onclick = () => { this.selHour = h; this.setStep('min'); };
+                container.appendChild(el);
+            });
+
+            const isOuter = outerHours.includes(this.selHour);
+            const hIdx = this.selHour % 12;
+            const hDeg = hIdx * 30 - 90;
+            hand.style.width = (isOuter ? outerR : innerR) + 'px';
+            hand.style.transform = `rotate(${hDeg}deg)`;
+        } else {
+            const mins = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+            const r = 90;
+            mins.forEach((m, idx) => {
+                const deg = idx * 30 - 90;
+                const rad = deg * Math.PI / 180;
+                const el = document.createElement('div');
+                el.className = 'tp-num' + (this.selMin === m ? ' selected' : '');
+                el.style.left = (cx + r * Math.cos(rad)) + 'px';
+                el.style.top = (cy + r * Math.sin(rad)) + 'px';
+                el.innerText = String(m).padStart(2, '0');
+                el.onclick = () => {
+                    this.selMin = m;
+                    this.confirm();
+                };
+                container.appendChild(el);
+            });
+            const mDeg = (this.selMin / 5) * 30 - 90;
+            hand.style.width = r + 'px';
+            hand.style.transform = `rotate(${mDeg}deg)`;
+        }
+    },
+
+    applyToInput: function(target, valStr, triggerCb) {
+        const id = (target === 'start') ? this.startInputId : this.endInputId;
+        const inp = document.getElementById(id);
+        const btn = document.getElementById('disp_' + id);
+        if (inp) inp.value = valStr;
+        if (btn) {
+            if (valStr) {
+                btn.innerText = valStr;
+                btn.classList.add('has-val');
+            } else {
+                btn.innerText = (target === 'start') ? '開始' : '終了';
+                btn.classList.remove('has-val');
+            }
+        }
+        if (triggerCb && this.onDoneCallback) this.onDoneCallback();
+    },
+
+    quickSelect: function(valStr) {
+        const [h, m] = valStr.split(':').map(Number);
+        this.selHour = h;
+        this.selMin = m;
+        this.confirm();
+    },
+
+    confirm: function() {
+        const valStr = `${String(this.selHour).padStart(2,'0')}:${String(this.selMin).padStart(2,'0')}`;
+        this.applyToInput(this.activeTarget, valStr, true);
+        if (this.activeTarget === 'start' && this.endInputId) {
+            this.switchTarget('end', true);
+        } else {
+            this.close();
+        }
+    },
+
+    clearCurrent: function() {
+        this.applyToInput(this.activeTarget, '', true);
+        this.close();
+    },
+
+    close: function() {
+        document.getElementById('clockPickerModal').style.display = 'none';
+    }
+};
+</script>
+"""
+
+# ==========================================
+# HTML - 管理者画面
 # ==========================================
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -371,7 +597,8 @@ HTML_TEMPLATE = """
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ current_shop.name }} シフト・勤怠管理</title>
     <style>
-        body { font-family: 'Noto Sans JP', sans-serif; margin: 0; background-color: #121212; color: #E0E0E0; display: flex; flex-direction: column; height: 100vh; }
+        html { scroll-behavior: auto !important; }
+        body { font-family: 'Noto Sans JP', sans-serif; margin: 0; background-color: #121212; color: #E0E0E0; display: flex; flex-direction: column; min-height: 100vh; }
         header { background-color: #1E1E1E; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #D4AF37; position: fixed; top: 0; left: 0; width: 100%; z-index: 1000; box-sizing: border-box; flex-wrap: wrap; gap: 6px; }
         header h1 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 17px; color: #D4AF37; }
         .container { display: flex; gap: 15px; padding: 75px 15px 15px 15px; flex-wrap: wrap; margin-bottom: 20px; flex: 1; }
@@ -392,7 +619,7 @@ HTML_TEMPLATE = """
         .table-responsive { overflow-x: auto; background: #1E1E1E; padding: 15px; border-radius: 8px; margin-bottom: 15px; max-height: 550px; }
         table { width: 100%; border-collapse: collapse; margin-top: 5px; white-space: nowrap; font-size: 12px; color: #E0E0E0; }
         th, td { border: 1px solid #333; padding: 5px 6px; text-align: center; background: #1E1E1E; }
-        th { background-color: #262626; color: #D4AF37; position: sticky; top: 0; }
+        th { background-color: #262626; color: #D4AF37; position: sticky; top: 0; z-index: 2; }
         .weekend { background-color: #261111 !important; }
         .staff-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 150px; overflow-y: auto; }
         .staff-chip { background: #262626; border: 1px solid #333; padding: 4px 8px; border-radius: 4px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -411,6 +638,9 @@ HTML_TEMPLATE = """
         .badge-approved { background: #27ae60; color: #fff; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; }
         .save-indicator { font-size: 11px; color: #4caf50; background: #1a2e1a; padding: 4px 8px; border-radius: 4px; border: 1px solid #2e7d32; }
         .refresh-indicator { font-size: 11px; color: #64b5f6; background: #152232; padding: 4px 8px; border-radius: 4px; border: 1px solid #1976d2; }
+        .refresh-indicator.paused { color: #FFA726; background: #2e2212; border-color: #f57c00; }
+        .pause-btn { font-size: 11px; padding: 4px 8px; background: #262626; color: #E0E0E0; border: 1px solid #555; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        .pause-btn.is-paused { background: #2E7D32; color: #fff; border-color: #4caf50; }
         .today-kpi { background: #262626; border: 1px solid #333; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; display: inline-block; min-width: 200px; }
         .today-kpi-label { font-size: 11px; color: #aaa; margin-bottom: 4px; }
         .today-kpi-val { font-size: 22px; font-weight: bold; color: #FFA726; }
@@ -419,9 +649,10 @@ HTML_TEMPLATE = """
 <body>
     <header>
         <h1><strong>{{ current_shop.name }}</strong> 管理画面</h1>
-        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+        <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
             {% if is_admin %}
-            <span id="refreshCountdown" class="refresh-indicator">🔄 自動更新まで 30秒</span>
+            <span id="refreshCountdown" class="refresh-indicator">🔄 自動更新まで 60秒</span>
+            <button type="button" id="togglePauseBtn" class="pause-btn" onclick="window.customActions.toggleAutoRefreshPause()">⏸️ 一時停止</button>
             <span id="saveStatus" class="save-indicator">☁️ 保存済 ({{ last_saved_str }})</span>
             {% endif %}
             <select onchange="window.location.href='/?shop_id=' + this.value" style="font-size: 12px; padding: 4px; border-color: #D4AF37; font-weight: bold;">
@@ -449,12 +680,13 @@ HTML_TEMPLATE = """
             </div>
         </div>
     {% else %}
+        {{ clock_picker_partial|safe }}
         <div class="container">
             <aside class="no-print">
                 <h2>🖥️ 管理メニュー</h2>
                 <ul>
                     <li><a href="/" class="active">📊 シフト・勤怠管理</a></li>
-                    <li><a href="/clock_mode?shop_id={{ current_shop.id }}" onclick="return confirm('管理画面をロック（自動ログアウト）して、店舗打刻専用モードに切り替えますか？')" style="background: #2c3e50; color: #fff;">⏱️ 店舗打刻モードへ切替</a></li>
+                    <li><a href="/clock_mode?shop_id={{ current_shop.id }}" onclick="return confirm('管理画面をロックして店舗打刻専用モードに切り替えますか？')" style="background: #2c3e50; color: #fff;">⏱️ 店舗打刻モードへ切替</a></li>
                     <li><a href="/admin/settings">⚙️ 店舗・パス設定</a></li>
                 </ul>
                 <button onclick="window.customActions.generateAutoShift()" style="width: 100%; margin-top: 12px; background: #8e44ad; padding: 8px; font-size: 12px; color: white;">🤖 自動シフト作成</button>
@@ -462,7 +694,7 @@ HTML_TEMPLATE = """
                 <button onclick="window.customActions.syncFromSheets()" style="width: 100%; margin-top: 15px; background: #3498db; padding: 8px; font-size: 12px; color: white;">🔄 今すぐ最新同期</button>
             </aside>
 
-            <main>
+            <main id="mainContent">
                 <div class="no-print" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <form method="GET" action="/" style="flex-direction: row; gap: 4px;">
                         <input type="hidden" name="shop_id" value="{{ current_shop.id }}">
@@ -547,8 +779,8 @@ HTML_TEMPLATE = """
                         <div class="card" style="width: 280px;">
                             <h3>🔑 スタッフ情報変更</h3>
                             <p id="modalStaffLabel" style="font-size: 12px; color: #FFA726; margin-bottom: 8px;"></p>
-                            <label style="font-size: 11px; display: block;">シフト番号 (ログイン・打刻共通):</label>
-                            <input type="text" id="modalNewCode" style="width: 100%; margin-bottom: 6px;" placeholder="例: 101">
+                            <label style="font-size: 11px; display: block;">シフト番号:</label>
+                            <input type="text" id="modalNewCode" style="width: 100%; margin-bottom: 6px;">
                             <label style="font-size: 11px; display: block;">基本ポジション:</label>
                             <select id="modalNewPos" style="width: 100%; margin-bottom: 6px;">
                                 <option value="">設定なし</option><option value="K (キッチン)">キッチン</option><option value="F (フロント)">フロント</option><option value="Y (やきば)">やきば</option>
@@ -596,8 +828,8 @@ HTML_TEMPLATE = """
                         </div>
                     </div>
 
-                    {% macro render_table(days_list) %}
-                    <div class="table-responsive">
+                    {% macro render_table(days_list, tbl_id) %}
+                    <div class="table-responsive" data-scroll-key="{{ tbl_id }}">
                         <table>
                             <thead>
                                 <tr>
@@ -631,15 +863,19 @@ HTML_TEMPLATE = """
                                             <option value="Y (やきば)" {% if current_shift.val == 'Y (やきば)' %}selected{% endif %}>Y</option>
                                             <option value="希望休" {% if current_shift.val == '希望休' %}selected{% endif %}>休</option>
                                         </select>
-                                        <div style="margin-top: 2px; display: flex; gap: 1px; justify-content: center; align-items: center;">
-                                            <select id="start_{{ staff }}_{{ day_info.full_date }}" onchange="window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}')" style="font-size: 9px; padding: 2px;">
-                                                <option value="" {% if current_shift.start == '' %}selected{% endif %}>開始</option>
-                                                {% for t in time_options %}<option value="{{ t }}" {% if current_shift.start == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
-                                            </select>
-                                            <select id="end_{{ staff }}_{{ day_info.full_date }}" onchange="window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}')" style="font-size: 9px; padding: 2px;">
-                                                <option value="" {% if current_shift.end == '' %}selected{% endif %}>終了</option>
-                                                {% for t in time_options %}<option value="{{ t }}" {% if current_shift.end == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
-                                            </select>
+                                        <div style="margin-top: 3px; display: flex; gap: 2px; justify-content: center; align-items: center;">
+                                            <input type="hidden" id="start_{{ staff }}_{{ day_info.full_date }}" value="{{ current_shift.start }}">
+                                            <input type="hidden" id="end_{{ staff }}_{{ day_info.full_date }}" value="{{ current_shift.end }}">
+                                            <span id="disp_start_{{ staff }}_{{ day_info.full_date }}"
+                                                  class="tp-trigger tp-cell-btn {% if current_shift.start %}has-val{% endif %}"
+                                                  onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'start', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}'))">
+                                                {{ current_shift.start or '開始' }}
+                                            </span>
+                                            <span id="disp_end_{{ staff }}_{{ day_info.full_date }}"
+                                                  class="tp-trigger tp-cell-btn {% if current_shift.end %}has-val{% endif %}"
+                                                  onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'end', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}'))">
+                                                {{ current_shift.end or '終了' }}
+                                            </span>
                                         </div>
                                     </td>
                                     {% endfor %}
@@ -671,16 +907,15 @@ HTML_TEMPLATE = """
                     {% endmacro %}
 
                     {% if selected_week_idx == 'all' %}
-                        <h2>📊 前半 (1日 〜 15日)</h2>{{ render_table(first_half) }}
-                        <h2>📊 後半 (16日 〜 月末)</h2>{{ render_table(second_half) }}
+                        <h2>📊 前半 (1日 〜 15日)</h2>{{ render_table(first_half, 'tbl_first') }}
+                        <h2>📊 後半 (16日 〜 月末)</h2>{{ render_table(second_half, 'tbl_second') }}
                     {% else %}
-                        {{ render_table(weeks[selected_week_idx|int]) }}
+                        {{ render_table(weeks[selected_week_idx|int], 'tbl_week') }}
                     {% endif %}
                 </div>
 
                 <!-- タブ2: 勤怠打刻承認・給料確定 -->
                 <div id="tab-actual-work" class="admin-tab-content">
-                    <!-- 本日の人件費サマリー -->
                     <div class="card" style="border-left-color: #3498db;">
                         <h3>💰 本日（{{ today_date_str }}）のトータル人件費</h3>
                         <div class="today-kpi">
@@ -697,7 +932,7 @@ HTML_TEMPLATE = """
                             {% endfor %}
                         </div>
                         {% else %}
-                        <p style="font-size:11px; color:#777; margin:0;">※本日の出退勤完了データは現在0件です（退勤打刻または確定後に自動集計されます）。</p>
+                        <p style="font-size:11px; color:#777; margin:0;">※本日の出退勤完了データは現在0件です。</p>
                         {% endif %}
                     </div>
 
@@ -716,65 +951,33 @@ HTML_TEMPLATE = """
                                 {% endif %}
                             </div>
                         </div>
-                        <p style="font-size: 11px; color: #aaa; margin-top: 0;">
-                            ※全打刻データはGoogle Sheets（TimeClockシート）に自動保存されます。管理画面の初期表示は<strong>本日分（＋未確定分）のみ</strong>です。<br>
-                            ※月別表示に切り替えると、不要になった月のログを1ヶ月単位で一括削除できます（確定済みの給料計算データは消えません）。
-                        </p>
-                        <div class="table-responsive" style="max-height: 320px;">
+                        <div class="table-responsive" data-scroll-key="tbl_tc" style="max-height: 320px;">
                             <table>
                                 <thead>
                                     <tr>
-                                        <th>状態</th>
-                                        <th>営業日</th>
-                                        <th>スタッフ名</th>
-                                        <th>生打刻 (出〜退)</th>
-                                        <th>30分丸め確定時間 (編集可)</th>
-                                        <th>時間 / 人件費</th>
-                                        <th>操作</th>
+                                        <th>状態</th><th>営業日</th><th>スタッフ名</th><th>生打刻 (出〜退)</th><th>30分丸め確定時間</th><th>時間 / 人件費</th><th>操作</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {% if timeclock_logs|length == 0 %}
-                                    <tr>
-                                        <td colspan="7" style="color:#777;">
-                                            {% if tc_view == 'today' %}
-                                                本日分（および未確定）の打刻データはありません
-                                            {% else %}
-                                                {{ month_title }}の打刻データはありません
-                                            {% endif %}
-                                        </td>
-                                    </tr>
+                                    <tr><td colspan="7" style="color:#777;">打刻データはありません</td></tr>
                                     {% else %}
                                     {% for log in timeclock_logs|reverse %}
                                     <tr>
-                                        <td>
-                                            {% if log.approved == '1' %}
-                                                <span class="badge-approved">確定済</span>
-                                            {% else %}
-                                                <span class="badge-pending">未確定</span>
-                                            {% endif %}
-                                        </td>
+                                        <td>{% if log.approved == '1' %}<span class="badge-approved">確定済</span>{% else %}<span class="badge-pending">未確定</span>{% endif %}</td>
                                         <td>{{ log.date }}</td>
                                         <td><strong>{{ log.staff_name }}</strong></td>
-                                        <td style="color:#aaa;">
-                                            {{ log.clock_in or '-' }} 〜 {{ log.clock_out or '勤務中' }}
-                                        </td>
+                                        <td style="color:#aaa;">{{ log.clock_in or '-' }} 〜 {{ log.clock_out or '勤務中' }}</td>
                                         <td>
-                                            <input type="text" id="approve_in_{{ log.id }}" value="{{ log.rounded_in or log.clock_in }}" style="width:55px; text-align:center;" placeholder="17:00">
+                                            <input type="text" id="approve_in_{{ log.id }}" value="{{ log.rounded_in or log.clock_in }}" style="width:55px; text-align:center;">
                                             〜
-                                            <input type="text" id="approve_out_{{ log.id }}" value="{{ log.rounded_out or log.clock_out }}" style="width:55px; text-align:center;" placeholder="02:00">
+                                            <input type="text" id="approve_out_{{ log.id }}" value="{{ log.rounded_out or log.clock_out }}" style="width:55px; text-align:center;">
                                         </td>
                                         <td>
-                                            {% if log.calc_hours > 0 %}
-                                                <strong>{{ log.calc_hours }}h</strong> / <span style="color:#FFA726;">￥{{ "{:,}".format(log.calc_pay) }}</span>
-                                            {% else %}
-                                                <span style="color:#777;">-</span>
-                                            {% endif %}
+                                            {% if log.calc_hours > 0 %}<strong>{{ log.calc_hours }}h</strong> / <span style="color:#FFA726;">￥{{ "{:,}".format(log.calc_pay) }}</span>{% else %}<span style="color:#777;">-</span>{% endif %}
                                         </td>
                                         <td>
-                                            <button onclick="window.customActions.approveTimeclock('{{ log.id }}', '{{ log.staff_name }}', '{{ log.date }}')" class="btn-green" style="padding: 4px 8px; font-size: 11px;">
-                                                {% if log.approved == '1' %}再確定{% else %}✅ 承認して確定{% endif %}
-                                            </button>
+                                            <button onclick="window.customActions.approveTimeclock('{{ log.id }}', '{{ log.staff_name }}', '{{ log.date }}')" class="btn-green" style="padding: 4px 8px; font-size: 11px;">{% if log.approved == '1' %}再確定{% else %}✅ 承認して確定{% endif %}</button>
                                             <button onclick="window.customActions.deleteTimeclock('{{ log.id }}')" class="btn-danger" style="padding: 4px 6px; font-size: 10px;">削除</button>
                                         </td>
                                     </tr>
@@ -807,15 +1010,19 @@ HTML_TEMPLATE = """
                             </div>
                             <div style="flex: 1; min-width: 110px;">
                                 <label style="font-size: 10px; display: block; margin-bottom: 2px;">開始時間:</label>
-                                <select id="act_start_time" style="width:100%; box-sizing:border-box;">
-                                    <option value="">未指定</option>{% for t in time_options %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
-                                </select>
+                                <input type="hidden" id="act_start_time" value="">
+                                <span id="disp_act_start_time" class="tp-trigger tp-form-btn" style="padding:6px 8px; font-size:12px;"
+                                      onclick="window.clockPicker.openRange('act_start_time', 'act_end_time', 'start', '🕒 手動実績 時間選択')">
+                                    <span>開始</span><span>🕒</span>
+                                </span>
                             </div>
                             <div style="flex: 1; min-width: 110px;">
                                 <label style="font-size: 10px; display: block; margin-bottom: 2px;">終了時間 (深夜5時まで):</label>
-                                <select id="act_end_time" style="width:100%; box-sizing:border-box;">
-                                    <option value="">未指定</option>{% for t in time_options %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
-                                </select>
+                                <input type="hidden" id="act_end_time" value="">
+                                <span id="disp_act_end_time" class="tp-trigger tp-form-btn" style="padding:6px 8px; font-size:12px;"
+                                      onclick="window.clockPicker.openRange('act_start_time', 'act_end_time', 'end', '🕒 手動実績 時間選択')">
+                                    <span>終了</span><span>🕒</span>
+                                </span>
                             </div>
                             <button type="submit" class="btn-green" style="padding: 7px 15px; font-size: 12px; height: 31px;">実績を保存</button>
                         </form>
@@ -823,8 +1030,7 @@ HTML_TEMPLATE = """
 
                     <div class="card">
                         <h3>💰 スタッフ別 確定実働・給料一覧 ({{ current_shop.short_name }} / {{ month_title }})</h3>
-                        <p style="font-size: 11px; color: #aaa; margin-top: 0;">※管理者が承認・確定した勤怠データ（30分単位）のみから算出された確定給料です（スタッフ画面には給料は表示されません）。</p>
-                        <div class="table-responsive">
+                        <div class="table-responsive" data-scroll-key="tbl_salary">
                             <table>
                                 <thead><tr><th>シフト番号</th><th>スタッフ名</th><th>基本ポジション</th><th>時給</th><th>確定出勤日数</th><th>総労働時間</th><th>概算給料</th></tr></thead>
                                 <tbody>
@@ -849,6 +1055,70 @@ HTML_TEMPLATE = """
         </div>
 
         <script>
+            function captureScrollPositions() {
+                const tables = {};
+                document.querySelectorAll('.table-responsive[data-scroll-key]').forEach(el => {
+                    tables[el.getAttribute('data-scroll-key')] = { left: el.scrollLeft, top: el.scrollTop };
+                });
+                return { winX: window.scrollX, winY: window.scrollY, tables };
+            }
+
+            function applyScrollPositions(pos) {
+                if (!pos) return;
+                if (pos.tables) {
+                    document.querySelectorAll('.table-responsive[data-scroll-key]').forEach(el => {
+                        const key = el.getAttribute('data-scroll-key');
+                        if (pos.tables[key]) {
+                            el.scrollLeft = pos.tables[key].left;
+                            el.scrollTop = pos.tables[key].top;
+                        }
+                    });
+                }
+                window.scrollTo(pos.winX || 0, pos.winY || 0);
+            }
+
+            function reloadKeepingScroll() {
+                sessionStorage.setItem('savedScrollPos', JSON.stringify(captureScrollPositions()));
+                location.reload();
+            }
+
+            function restoreTabState() {
+                const savedTab = sessionStorage.getItem('adminActiveTab');
+                if (savedTab && document.getElementById(savedTab)) {
+                    document.querySelectorAll('.admin-tab-content').forEach(c => c.classList.remove('active'));
+                    document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('active'));
+                    document.getElementById(savedTab).classList.add('active');
+                    const btn = document.getElementById('btn-' + savedTab);
+                    if (btn) btn.classList.add('active');
+                }
+            }
+
+            restoreTabState();
+            const pendingScroll = sessionStorage.getItem('savedScrollPos');
+            if (pendingScroll) {
+                sessionStorage.removeItem('savedScrollPos');
+                try { applyScrollPositions(JSON.parse(pendingScroll)); } catch(e) {}
+            }
+
+            function seamlessRefreshInPlace() {
+                const pos = captureScrollPositions();
+                return fetch(location.href)
+                    .then(r => r.text())
+                    .then(html => {
+                        const doc = new DOMParser().parseFromString(html, 'text/html');
+                        const newMain = doc.getElementById('mainContent');
+                        const curMain = document.getElementById('mainContent');
+                        if (newMain && curMain) {
+                            curMain.innerHTML = newMain.innerHTML;
+                            restoreTabState();
+                            applyScrollPositions(pos);
+                        }
+                        const newSave = doc.getElementById('saveStatus');
+                        const curSave = document.getElementById('saveStatus');
+                        if (newSave && curSave) curSave.innerText = newSave.innerText;
+                    });
+            }
+
             function recalculateCountsForDate(date) {
                 let k = 0, f = 0, y = 0;
                 document.querySelectorAll(`.shift-pos-select[data-date="${date}"]`).forEach(sel => {
@@ -861,51 +1131,72 @@ HTML_TEMPLATE = """
                     const reqK = parseInt(cell.getAttribute('data-req-k') || '0', 10);
                     const reqF = parseInt(cell.getAttribute('data-req-f') || '0', 10);
                     const reqY = parseInt(cell.getAttribute('data-req-y') || '0', 10);
-
-                    const kDiv = cell.querySelector('.cnt-k');
-                    const fDiv = cell.querySelector('.cnt-f');
-                    const yDiv = cell.querySelector('.cnt-y');
-
+                    const kDiv = cell.querySelector('.cnt-k'), fDiv = cell.querySelector('.cnt-f'), yDiv = cell.querySelector('.cnt-y');
                     if (kDiv) { kDiv.innerText = `K: ${k} / ${reqK}`; kDiv.style.color = (k < reqK) ? '#ff5252' : '#4caf50'; }
                     if (fDiv) { fDiv.innerText = `F: ${f} / ${reqF}`; fDiv.style.color = (f < reqF) ? '#ff5252' : '#4caf50'; }
                     if (yDiv) { yDiv.innerText = `Y: ${y} / ${reqY}`; yDiv.style.color = (y < reqY) ? '#ff5252' : '#4caf50'; }
                 });
             }
 
-            const savedTab = sessionStorage.getItem('adminActiveTab');
-            if (savedTab && document.getElementById(savedTab)) {
-                document.querySelectorAll('.admin-tab-content').forEach(c => c.classList.remove('active'));
-                document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('active'));
-                document.getElementById(savedTab).classList.add('active');
-                const btn = document.getElementById('btn-' + savedTab);
-                if (btn) btn.classList.add('active');
-            }
+            const REFRESH_INTERVAL = 60;
+            let secondsLeft = REFRESH_INTERVAL;
+            let isAutoRefreshPaused = sessionStorage.getItem('adminAutoRefreshPaused') === 'true';
 
-            let secondsLeft = 30;
+            function updatePauseUI() {
+                const cdEl = document.getElementById('refreshCountdown');
+                const btnEl = document.getElementById('togglePauseBtn');
+                if (isAutoRefreshPaused) {
+                    if (cdEl) { cdEl.innerText = '⏸️ 自動更新停止中'; cdEl.classList.add('paused'); }
+                    if (btnEl) { btnEl.innerText = '▶️ 再開'; btnEl.classList.add('is-paused'); }
+                } else {
+                    if (cdEl) { cdEl.innerText = `🔄 自動更新まで ${secondsLeft}秒`; cdEl.classList.remove('paused'); }
+                    if (btnEl) { btnEl.innerText = '⏸️ 一時停止'; btnEl.classList.remove('is-paused'); }
+                }
+            }
+            updatePauseUI();
+
             setInterval(() => {
+                if (isAutoRefreshPaused) return;
                 secondsLeft--;
                 const cdEl = document.getElementById('refreshCountdown');
                 if (cdEl) cdEl.innerText = `🔄 自動更新まで ${secondsLeft}秒`;
 
                 if (secondsLeft <= 0) {
-                    const modalOpen = document.getElementById('passModal').style.display === 'flex';
+                    const passModal = document.getElementById('passModal');
+                    const clockModal = document.getElementById('clockPickerModal');
+                    const modalOpen = (passModal && passModal.style.display === 'flex') || (clockModal && clockModal.style.display === 'flex');
                     const activeTag = document.activeElement ? document.activeElement.tagName : '';
-                    const isTyping = (activeTag === 'INPUT' || activeTag === 'SELECT');
-                    if (!modalOpen && !isTyping) {
-                        if (cdEl) cdEl.innerText = '🔄 更新中...';
-                        location.reload();
+                    if (!modalOpen && activeTag !== 'INPUT' && activeTag !== 'SELECT') {
+                        if (cdEl) cdEl.innerText = '🔄 同期中...';
+                        fetch('/api/sync_from_sheets', { method: 'POST' })
+                            .then(() => seamlessRefreshInPlace())
+                            .finally(() => { secondsLeft = REFRESH_INTERVAL; updatePauseUI(); });
                     } else {
-                        secondsLeft = 10;
+                        secondsLeft = 15;
                     }
                 }
             }, 1000);
 
             window.customActions = {
                 currentShopId: '{{ current_shop.id }}', targetStaffForPass: '', currentYear: {{ current_year }}, currentMonth: {{ current_month }}, selectedWeekIdx: '{{ selected_week_idx }}',
+                toggleAutoRefreshPause: function() {
+                    isAutoRefreshPaused = !isAutoRefreshPaused;
+                    sessionStorage.setItem('adminAutoRefreshPaused', isAutoRefreshPaused ? 'true' : 'false');
+                    if (!isAutoRefreshPaused) secondsLeft = REFRESH_INTERVAL;
+                    updatePauseUI();
+                },
                 syncFromSheets: function() {
                     const cdEl = document.getElementById('refreshCountdown');
                     if (cdEl) cdEl.innerText = '🔄 同期中...';
-                    fetch('/api/sync_from_sheets', { method: 'POST' }).then(res => res.json()).then(data => { if(data.success) location.reload(); else alert(data.message); }).catch(e => alert("通信エラー"));
+                    fetch('/api/sync_from_sheets', { method: 'POST' })
+                        .then(res => res.json())
+                        .then(data => {
+                            if (data.success) {
+                                seamlessRefreshInPlace().then(() => { secondsLeft = REFRESH_INTERVAL; updatePauseUI(); });
+                            } else {
+                                alert(data.message);
+                            }
+                        }).catch(() => alert("通信エラー"));
                 },
                 switchAdminTab: function(tabId, btnElement) {
                     sessionStorage.setItem('adminActiveTab', tabId);
@@ -926,8 +1217,7 @@ HTML_TEMPLATE = """
                 closePassModal: function() { document.getElementById('passModal').style.display = 'none'; },
                 submitPassModal: function() {
                     fetch('/api/update_staff_info', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             staff_name: this.targetStaffForPass,
                             staff_code: document.getElementById('modalNewCode').value.trim(),
@@ -935,58 +1225,48 @@ HTML_TEMPLATE = """
                             new_wage: document.getElementById('modalNewWage').value,
                             default_position: document.getElementById('modalNewPos').value
                         })
-                    })
-                    .then(res => res.json()).then(data => { alert(data.message); this.closePassModal(); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                    }).then(res => res.json()).then(data => { alert(data.message); this.closePassModal(); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                 },
                 generateAutoShift: function() {
                     if(confirm('自動シフト作成を開始しますか？')) {
                         fetch('/api/generate_auto_shift', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, year: this.currentYear, month: this.currentMonth, unit: this.selectedWeekIdx }) })
-                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                     }
                 },
                 publishShifts: function() {
                     if(confirm('シフト内容を確定し公開しますか？')) {
                         fetch('/api/publish_shifts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId }) })
-                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                     }
                 },
                 submitDeadline: function(e) {
                     e.preventDefault();
                     fetch('/api/update_deadline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deadline_first: document.getElementById('deadline_first').value, deadline_second: document.getElementById('deadline_second').value }) })
-                    .then(res => res.json()).then(data => alert(data.message)).catch(e => alert("通信エラー"));
+                    .then(res => res.json()).then(data => alert(data.message)).catch(() => alert("通信エラー"));
                 },
                 submitAddStaff: function(e) {
                     e.preventDefault();
                     fetch('/api/add_staff', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            shop_id: this.currentShopId,
-                            staff_code: document.getElementById('new_staff_code').value.trim(),
-                            name: document.getElementById('new_staff_name').value,
-                            wage: document.getElementById('new_staff_wage').value,
-                            default_position: document.getElementById('new_staff_pos').value
-                        })
-                    })
-                    .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ shop_id: this.currentShopId, staff_code: document.getElementById('new_staff_code').value.trim(), name: document.getElementById('new_staff_name').value, wage: document.getElementById('new_staff_wage').value, default_position: document.getElementById('new_staff_pos').value })
+                    }).then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                 },
                 deleteStaff: function(name) {
                     if(confirm(`「${name}」さんを削除しますか？`)) {
                         fetch('/api/delete_staff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                     }
                 },
                 submitReq: function(e) {
                     e.preventDefault();
                     fetch('/api/update_requirement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ day: document.getElementById('req_day').value, req_k: document.getElementById('req_k').value, req_f: document.getElementById('req_f').value, req_y: document.getElementById('req_y').value }) })
-                    .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                    .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                 },
                 triggerUpdate: function(staff_name, date) {
                     recalculateCountsForDate(date);
-                    secondsLeft = 30;
-
+                    secondsLeft = REFRESH_INTERVAL;
                     const statusEl = document.getElementById('saveStatus');
-                    if (statusEl) { statusEl.innerText = '⏳ 保存中...'; statusEl.style.color = '#FFA726'; }
+                    if (statusEl) { statusEl.innerText = '⚡ 送信中...'; statusEl.style.color = '#FFA726'; }
                     const start = document.getElementById(`start_${staff_name}_${date}`).value;
                     const end = document.getElementById(`end_${staff_name}_${date}`).value;
                     fetch('/api/update_shift', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, staff_name, date, shift: document.getElementById(`shift_${staff_name}_${date}`).value, time: (start || end) ? `${start}-${end}` : '' }) })
@@ -995,13 +1275,15 @@ HTML_TEMPLATE = """
                     });
                 },
                 applyOneWish: function(staff_name, date, shift, time) {
-                    if(confirm(`希望を反映しますか？`)) {
-                        fetch('/api/apply_one_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, staff_name, date, shift, time }) }).then(res => res.json()).then(data => { alert(data.message); location.reload(); });
+                    if(confirm('希望を反映しますか？')) {
+                        fetch('/api/apply_one_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, staff_name, date, shift, time }) })
+                        .then(res => res.json()).then(data => { alert(data.message); reloadKeepingScroll(); });
                     }
                 },
                 applyAllWishes: function() {
                     if(confirm('すべての希望シフトを反映しますか？')) {
-                        fetch('/api/apply_all_wishes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId }) }).then(res => res.json()).then(data => { alert(data.message); location.reload(); });
+                        fetch('/api/apply_all_wishes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId }) })
+                        .then(res => res.json()).then(data => { alert(data.message); reloadKeepingScroll(); });
                     }
                 },
                 submitActualWork: function(e) {
@@ -1011,35 +1293,27 @@ HTML_TEMPLATE = """
                     const start = document.getElementById('act_start_time').value;
                     const end = document.getElementById('act_end_time').value;
                     fetch('/api/update_actual_shift', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, staff_name: staff, date: document.getElementById('act_date').value, status: document.getElementById('act_status').value, time: (start || end) ? `${start}-${end}` : '' }) })
-                    .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                    .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                 },
                 approveTimeclock: function(logId, staffName, date) {
                     const clockIn = document.getElementById(`approve_in_${logId}`).value.trim();
                     const clockOut = document.getElementById(`approve_out_${logId}`).value.trim();
-                    if (!clockIn || !clockOut) {
-                        alert("出勤時間と退勤時間の両方が入力されている必要があります。");
-                        return;
-                    }
+                    if (!clockIn || !clockOut) { alert("出勤時間と退勤時間の両方が入力されている必要があります。"); return; }
                     fetch('/api/approve_timeclock', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ id: logId, shop_id: this.currentShopId, staff_name: staffName, date: date, clock_in: clockIn, clock_out: clockOut })
-                    }).then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                    }).then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                 },
                 deleteTimeclock: function(logId) {
-                    if(confirm('この打刻ログをスプレッドシートから削除しますか？')) {
+                    if(confirm('この打刻ログを削除しますか？')) {
                         fetch('/api/delete_timeclock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: logId }) })
-                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                     }
                 },
                 deleteMonthTimeclock: function(year, month) {
-                    if(confirm(`【警告】${year}年${month}月の打刻ログをスプレッドシートからすべて削除しますか？\n（※すでに承認・確定した給料計算用の実績データは消えずに残ります）`)) {
-                        fetch('/api/delete_month_timeclock', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ shop_id: this.currentShopId, year: year, month: month })
-                        })
-                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) location.reload(); }).catch(e => alert("通信エラー"));
+                    if(confirm(`【警告】${year}年${month}月の打刻ログをすべて削除しますか？\n（※確定済みの給料データは残ります）`)) {
+                        fetch('/api/delete_month_timeclock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, year: year, month: month }) })
+                        .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
                     }
                 }
             };
@@ -1050,7 +1324,7 @@ HTML_TEMPLATE = """
 """
 
 # ==========================================
-# テンプレート (HTML) - 設定画面
+# HTML - 設定画面
 # ==========================================
 SETTINGS_TEMPLATE = """
 <!DOCTYPE html>
@@ -1067,7 +1341,7 @@ SETTINGS_TEMPLATE = """
         aside h2 { color: #D4AF37; font-size: 15px; border-bottom: 1px solid #D4AF37; }
         aside a { color: #E0E0E0; text-decoration: none; display: block; padding: 5px; margin-top: 5px;}
         .card { background: #1E1E1E; padding: 20px; border-radius: 8px; width: 340px; border-left: 5px solid #D4AF37; margin-bottom: 15px; }
-        input, button, select { padding: 8px; margin-top: 6px; width: 100%; box-sizing: border-box; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; }
+        input, button { padding: 8px; margin-top: 6px; width: 100%; box-sizing: border-box; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; }
         button { background: #D4AF37; color: #121212; border: none; font-weight: bold; cursor: pointer; margin-top: 10px; }
     </style>
 </head>
@@ -1076,35 +1350,27 @@ SETTINGS_TEMPLATE = """
         <header><h1>⚙️ 店舗・管理者設定</h1><a href="/"><button style="width:auto; padding:5px 10px;">戻る</button></a></header>
         <div class="container">
             <aside><h2>メニュー</h2><a href="/">📊 シフト・勤怠管理</a><a href="/admin/settings" style="background:#D4AF37; color:#121212;">⚙️ 設定</a></aside>
-            
             <div style="display:flex; flex-direction:column; gap:15px;">
                 <div class="card">
                     <h3 style="color:#D4AF37; margin-top:0;">🏪 店舗の追加</h3>
                     <div style="margin-bottom:12px;">
-                        <h4 style="font-size:12px; margin:5px 0; color:#FFA726;">既存の店舗一覧:</h4>
                         {% for s in shops %}
-                        <div style="font-size:12px; background:#262626; padding:6px; margin-bottom:4px; border-radius:4px; display:flex; justify-content:space-between;">
-                            <span><strong>{{ s.name }}</strong> ({{ s.short_name }})</span>
-                        </div>
+                        <div style="font-size:12px; background:#262626; padding:6px; margin-bottom:4px; border-radius:4px;"><strong>{{ s.name }}</strong> ({{ s.short_name }})</div>
                         {% endfor %}
                     </div>
-
                     <form onsubmit="event.preventDefault(); fetch('/api/add_shop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({shop_name: document.getElementById('new_sn').value, short_name: document.getElementById('new_short_n').value})}).then(r=>r.json()).then(d=>{alert(d.message); location.reload();});">
-                        <label style="font-size:11px;">新しい店舗名:</label>
-                        <input type="text" id="new_sn" placeholder="例: 久留米焼鳥 つかさ 3号店" required>
-                        <label style="font-size:11px; margin-top:6px; display:block;">店舗略称:</label>
-                        <input type="text" id="new_short_n" placeholder="例: 3号店" required>
+                        <input type="text" id="new_sn" placeholder="新しい店舗名" required>
+                        <input type="text" id="new_short_n" placeholder="店舗略称" required>
                         <button type="submit" style="background:#27ae60; color:white;">新しい店舗を追加</button>
                     </form>
                 </div>
-
                 <div class="card">
                     <h3 style="color:#D4AF37; margin-top:0;">🔒 パスワード設定</h3>
                     <form onsubmit="event.preventDefault(); fetch('/api/update_password', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({new_password: document.getElementById('np').value, new_clock_pin: document.getElementById('ncp').value})}).then(r=>r.json()).then(d=>{alert(d.message); location.reload();});">
-                        <label style="font-size:11px;">管理者ログインパスワード (変更時のみ入力):</label>
+                        <label style="font-size:11px;">管理者パスワード (変更時のみ入力):</label>
                         <input type="password" id="np" placeholder="新しい管理者パスワード">
                         <label style="font-size:11px; margin-top:8px; display:block;">店舗タイムカード解除PIN (現在: {{ clock_pin }}):</label>
-                        <input type="text" id="ncp" placeholder="例: 0000" value="{{ clock_pin }}">
+                        <input type="text" id="ncp" value="{{ clock_pin }}">
                         <button type="submit">パスワード設定を保存</button>
                     </form>
                 </div>
@@ -1116,7 +1382,7 @@ SETTINGS_TEMPLATE = """
 """
 
 # ==========================================
-# テンプレート (HTML) - 店舗タイムカード打刻画面 (/clock)
+# HTML - 店舗タイムカード打刻画面 (/clock)
 # ==========================================
 CLOCK_TEMPLATE = """
 <!DOCTYPE html>
@@ -1133,37 +1399,32 @@ CLOCK_TEMPLATE = """
         .time-disp { font-size: 48px; font-weight: bold; color: #D4AF37; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
         .card { background: #1E1E1E; padding: 20px; border-radius: 10px; width: 90%; max-width: 460px; border: 1px solid #333; box-shadow: 0 6px 15px rgba(0,0,0,0.6); }
         select, input, button { padding: 12px; width: 100%; box-sizing: border-box; margin-bottom: 12px; background: #262626; color: white; border: 1px solid #444; border-radius: 6px; font-size: 16px; }
-        button { font-weight: bold; cursor: pointer; border: none; transition: 0.2s; }
+        button { font-weight: bold; cursor: pointer; border: none; }
         .btn-in { background: #27ae60; color: white; font-size: 20px; padding: 16px; }
         .btn-out { background: #c0392b; color: white; font-size: 20px; padding: 16px; }
-        .btn-in:active, .btn-out:active { transform: scale(0.98); }
         .status-list { margin-top: 20px; width: 90%; max-width: 460px; }
         .status-item { background: #1a1a1a; padding: 10px 14px; border-radius: 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; border-left: 4px solid #27ae60; font-size: 14px; }
         .status-item.done { border-left-color: #777; color: #888; }
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9999; justify-content: center; align-items: center; }
-        .modal-box { background: #1E1E1E; padding: 22px; border-radius: 10px; width: 88%; max-width: 340px; border-left: 5px solid #D4AF37; box-shadow: 0 8px 20px rgba(0,0,0,0.8); }
+        .modal-box { background: #1E1E1E; padding: 22px; border-radius: 10px; width: 88%; max-width: 340px; border-left: 5px solid #D4AF37; }
         .staff-preview { text-align: center; font-size: 15px; font-weight: bold; padding: 8px; border-radius: 6px; background: #161616; margin-bottom: 12px; border: 1px solid #333; min-height: 22px; }
     </style>
 </head>
 <body>
     <header>
         <div style="font-weight:bold; color:#D4AF37;">⏱️ {{ current_shop.name }} タイムカード</div>
-        <div style="display:flex; gap:8px; align-items:center;">
-            <button type="button" onclick="openAdminAuthModal()" style="width:auto; margin:0; background:#262626; color:#aaa; padding:6px 10px; border-radius:4px; font-size:11px; border:1px solid #444;">🔒 管理者メニュー</button>
-        </div>
+        <button type="button" onclick="openAdminAuthModal()" style="width:auto; margin:0; background:#262626; color:#aaa; padding:6px 10px; border-radius:4px; font-size:11px; border:1px solid #444;">🔒 管理者メニュー</button>
     </header>
 
     <div id="adminAuthModal" class="modal-overlay">
         <div class="modal-box">
             <h3 style="margin-top:0; color:#D4AF37; font-size:16px;">🔒 管理者認証</h3>
-            <p style="font-size:12px; color:#aaa; margin-bottom:12px;">管理画面への移動や店舗切り替えには管理者パスワードが必要です。</p>
             <input type="password" id="modalAdminPass" placeholder="管理者パスワードを入力" style="font-size:14px; padding:10px; margin-bottom:10px;">
             <div style="display:flex; gap:8px; margin-bottom:12px;">
                 <button type="button" onclick="closeAdminAuthModal()" style="background:#555; color:white; padding:10px; font-size:13px; margin:0;">キャンセル</button>
                 <button type="button" onclick="submitAdminReturn()" style="background:#D4AF37; color:#121212; padding:10px; font-size:13px; margin:0;">管理画面へ移動</button>
             </div>
             <div style="border-top:1px solid #333; padding-top:10px;">
-                <label style="font-size:11px; color:#888; display:block; margin-bottom:4px;">または店舗を切り替え（管理者パスワード入力後に選択）:</label>
                 <select id="modalShopSelect" onchange="switchClockShop()" style="font-size:13px; padding:8px; margin:0;">
                     {% for s in shops %}<option value="{{ s.id }}" {% if s.id == current_shop.id %}selected{% endif %}>{{ s.name }}</option>{% endfor %}
                 </select>
@@ -1174,7 +1435,6 @@ CLOCK_TEMPLATE = """
     {% if not clock_unlocked %}
     <div class="card" style="margin-top: 60px;">
         <h3 style="margin-top:0; color:#D4AF37; text-align:center;">🔒 店舗タイムカード認証</h3>
-        <p style="font-size:12px; color:#aaa; text-align:center;">店舗端末用のPINコードを入力してください</p>
         <form method="POST" action="/clock_unlock">
             <input type="hidden" name="shop_id" value="{{ current_shop.id }}">
             <input type="password" name="clock_pin" placeholder="店舗PINコード (初期: 0000)" required style="text-align:center; letter-spacing:4px;">
@@ -1196,10 +1456,10 @@ CLOCK_TEMPLATE = """
             <button type="button" class="btn-in" onclick="submitClock('in')">☀️ 出勤</button>
             <button type="button" class="btn-out" onclick="submitClock('out')">🌙 退勤</button>
         </div>
-        <p id="clockRefreshInfo" style="font-size:11px; color:#64b5f6; margin:5px 0 0 0; text-align:center;">🔄 自動更新まで 30秒</p>
+        <p id="clockRefreshInfo" style="font-size:11px; color:#64b5f6; margin:5px 0 0 0; text-align:center;">🔄 自動更新まで 60秒</p>
     </div>
 
-    <div class="status-list">
+    <div class="status-list" id="clockStatusList">
         <h4 style="margin:0 0 8px 0; color:#D4AF37; font-size:13px;">📋 本日の営業日打刻状況 ({{ today_str }})</h4>
         {% if today_logs|length == 0 %}
             <div style="font-size:12px; color:#666; text-align:center; padding:10px;">本日の打刻はまだありません</div>
@@ -1218,130 +1478,58 @@ CLOCK_TEMPLATE = """
 
     <script>
         const shopStaffCodeMap = {{ staff_code_map_json|safe }};
-
         function lookupStaffByCode() {
             const code = document.getElementById('clock_staff_code').value.trim();
             const previewEl = document.getElementById('staffNamePreview');
-            if (!code) {
-                previewEl.innerText = '番号を入力すると名前が表示されます';
-                previewEl.style.color = '#777';
-                return;
-            }
-            if (shopStaffCodeMap[code]) {
-                previewEl.innerText = `👤 ${shopStaffCodeMap[code]} さん`;
-                previewEl.style.color = '#4caf50';
-            } else {
-                previewEl.innerText = '⚠️ 該当する番号が見つかりません';
-                previewEl.style.color = '#ff5252';
-            }
+            if (!code) { previewEl.innerText = '番号を入力すると名前が表示されます'; previewEl.style.color = '#777'; return; }
+            if (shopStaffCodeMap[code]) { previewEl.innerText = `👤 ${shopStaffCodeMap[code]} さん`; previewEl.style.color = '#4caf50'; }
+            else { previewEl.innerText = '⚠️ 該当する番号が見つかりません'; previewEl.style.color = '#ff5252'; }
         }
-
-        function openAdminAuthModal() {
-            document.getElementById('modalAdminPass').value = '';
-            document.getElementById('adminAuthModal').style.display = 'flex';
-            setTimeout(() => document.getElementById('modalAdminPass').focus(), 100);
-        }
-        function closeAdminAuthModal() {
-            document.getElementById('adminAuthModal').style.display = 'none';
-        }
+        function openAdminAuthModal() { document.getElementById('modalAdminPass').value = ''; document.getElementById('adminAuthModal').style.display = 'flex'; }
+        function closeAdminAuthModal() { document.getElementById('adminAuthModal').style.display = 'none'; }
         function submitAdminReturn() {
             const pw = document.getElementById('modalAdminPass').value;
             if (!pw) { alert('管理者パスワードを入力してください'); return; }
-            fetch('/api/verify_admin_return', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ password: pw })
-            })
-            .then(r => r.json())
-            .then(d => {
-                if (d.success) {
-                    window.location.href = '/?shop_id={{ current_shop.id }}';
-                } else {
-                    alert('⚠️ 管理者パスワードが違います');
-                }
-            })
-            .catch(() => alert('通信エラー'));
+            fetch('/api/verify_admin_return', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) })
+            .then(r => r.json()).then(d => { if (d.success) window.location.href = '/?shop_id={{ current_shop.id }}'; else alert('⚠️ パスワードが違います'); });
         }
         function switchClockShop() {
             const pw = document.getElementById('modalAdminPass').value;
             const targetShop = document.getElementById('modalShopSelect').value;
-            if (!pw) {
-                alert('店舗を切り替えるには、先に上の欄に管理者パスワードを入力してください');
-                document.getElementById('modalShopSelect').value = '{{ current_shop.id }}';
-                return;
-            }
-            fetch('/api/verify_admin_return', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ password: pw, keep_clock_mode: true })
-            })
-            .then(r => r.json())
-            .then(d => {
-                if (d.success) {
-                    window.location.href = '/clock?shop_id=' + targetShop;
-                } else {
-                    alert('⚠️ 管理者パスワードが違います');
-                    document.getElementById('modalShopSelect').value = '{{ current_shop.id }}';
-                }
-            })
-            .catch(() => alert('通信エラー'));
+            if (!pw) { alert('先に管理者パスワードを入力してください'); document.getElementById('modalShopSelect').value = '{{ current_shop.id }}'; return; }
+            fetch('/api/verify_admin_return', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw, keep_clock_mode: true }) })
+            .then(r => r.json()).then(d => { if (d.success) window.location.href = '/clock?shop_id=' + targetShop; else alert('⚠️ パスワードが違います'); });
         }
-
         function updateClock() {
             const now = new Date();
             const days = ['日', '月', '火', '水', '木', '金', '土'];
-            const y = now.getFullYear();
-            const m = String(now.getMonth() + 1).padStart(2, '0');
-            const d = String(now.getDate()).padStart(2, '0');
-            const w = days[now.getDay()];
-            const hh = String(now.getHours()).padStart(2, '0');
-            const mm = String(now.getMinutes()).padStart(2, '0');
-            const ss = String(now.getSeconds()).padStart(2, '0');
-            document.getElementById('liveDate').innerText = `${y}年${m}月${d}日 (${w})`;
-            document.getElementById('liveTime').innerText = `${hh}:${mm}:${ss}`;
+            document.getElementById('liveDate').innerText = `${now.getFullYear()}年${String(now.getMonth()+1).padStart(2,'0')}月${String(now.getDate()).padStart(2,'0')}日 (${days[now.getDay()]})`;
+            document.getElementById('liveTime').innerText = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
         }
-        setInterval(updateClock, 1000);
-        updateClock();
+        setInterval(updateClock, 1000); updateClock();
 
-        let clockSec = 30;
+        let clockSec = 60;
         setInterval(() => {
             clockSec--;
             const infoEl = document.getElementById('clockRefreshInfo');
             if (infoEl) infoEl.innerText = `🔄 自動更新まで ${clockSec}秒`;
             if (clockSec <= 0) {
-                const codeVal = document.getElementById('clock_staff_code').value;
-                const passVal = document.getElementById('clock_staff_pass').value;
-                const modalOpen = document.getElementById('adminAuthModal').style.display === 'flex';
-                if (!codeVal && !passVal && !modalOpen) {
-                    location.reload();
-                } else {
-                    clockSec = 10;
-                }
+                fetch(location.href).then(r => r.text()).then(html => {
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    const nl = doc.getElementById('clockStatusList'), cl = document.getElementById('clockStatusList');
+                    if (nl && cl) cl.innerHTML = nl.innerHTML;
+                }).finally(() => { clockSec = 60; });
             }
         }, 1000);
 
         function submitClock(actionType) {
             const staffCode = document.getElementById('clock_staff_code').value.trim();
             const pass = document.getElementById('clock_staff_pass').value;
-            if (!staffCode) { alert('シフト番号を入力してください'); return; }
-            if (!pass) { alert('個人パスワードを入力してください'); return; }
-
+            if (!staffCode || !pass) { alert('シフト番号とパスワードを入力してください'); return; }
             fetch('/api/timeclock', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    shop_id: '{{ current_shop.id }}',
-                    staff_code: staffCode,
-                    password: pass,
-                    action: actionType
-                })
-            })
-            .then(r => r.json())
-            .then(data => {
-                alert(data.message);
-                if (data.success) location.reload();
-            })
-            .catch(() => alert('通信エラーが発生しました'));
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ shop_id: '{{ current_shop.id }}', staff_code: staffCode, password: pass, action: actionType })
+            }).then(r => r.json()).then(data => { alert(data.message); if (data.success) location.reload(); });
         }
     </script>
     {% endif %}
@@ -1350,7 +1538,7 @@ CLOCK_TEMPLATE = """
 """
 
 # ==========================================
-# テンプレート (HTML) - スタッフ個人画面 (/staff)
+# HTML - スタッフ個人画面 (/staff)
 # ==========================================
 STAFF_TEMPLATE = """
 <!DOCTYPE html>
@@ -1366,446 +1554,249 @@ STAFF_TEMPLATE = """
         select, input, button { padding: 10px; width: 100%; box-sizing: border-box; margin-bottom: 10px; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; font-size: 14px; }
         button { background: #D4AF37; color: #121212; font-weight: bold; cursor: pointer; border: none; }
         .tab-menu { display: flex; gap: 4px; margin-bottom: 15px; }
-        .tab-btn { flex: 1; padding: 8px 4px; background: #333; text-align: center; border-radius: 4px; cursor: pointer; font-size:12px; }
-        .tab-btn.active { background: #D4AF37; color: #121212; font-weight: bold; }
-        .tab-content { display: none; }
-        .tab-content.active { display: block; }
-        .day-row { padding: 10px; border-bottom: 1px solid #333; background: #1a1a1a; margin-bottom: 5px; border-radius: 4px; }
-        .staff-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-        .staff-table th, .staff-table td { border: 1px solid #333; padding: 8px; text-align: center; }
-        .staff-table th { background: #262626; color: #D4AF37; }
-        .clickable-date { color: #D4AF37; cursor: pointer; text-decoration: underline; font-weight: bold; }
-        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; justify-content: center; align-items: center; }
-        .modal-content { background: #1E1E1E; padding: 20px; border-radius: 8px; width: 85%; max-width: 380px; border-left: 5px solid #D4AF37; }
-        .login-preview { text-align: center; font-size: 13px; font-weight: bold; padding: 8px; border-radius: 4px; background: #161616; margin-bottom: 10px; border: 1px solid #333; }
+        .tab-btn { flex: 1; padding: 8px 4px; background: #262626; color: #E0E0E0; border: 1px solid #444; font-size: 12px; }
+        .tab-btn.active { background: #D4AF37; color: #121212; }
+        .tab-pane { display: none; }
+        .tab-pane.active { display: block; }
+        .row-item { background: #262626; padding: 10px; border-radius: 4px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
     </style>
 </head>
 <body>
     <header>
-        <h1 style="margin:0; font-size:18px; color:#D4AF37;">{{ current_shop.short_name }}</h1>
-        <div style="display:flex; gap:10px; align-items:center;">
-            {% if logged_in %}
-            <button onclick="window.staffActions.manualRefresh()" style="width:auto; margin:0; padding:4px 8px; font-size:11px; background:#3498db; color:white;">🔄 最新更新</button>
-            <a href="/staff_logout" style="color:#FFA726; font-size:12px; text-decoration:none;">ログアウト</a>
-            {% endif %}
-        </div>
+        <strong style="color:#D4AF37;">👤 スタッフ専用ページ</strong>
+        {% if staff_name %}<a href="/staff_logout" style="color:#ff5252; font-size:12px;">ログアウト</a>{% endif %}
     </header>
+    {% if not staff_name %}
     <div class="card">
-        {% if not logged_in %}
+        <h3 style="margin-top:0; color:#D4AF37;">🔑 スタッフログイン</h3>
         <form method="POST" action="/staff_login">
-            <h2 style="margin-top:0; font-size:16px; color:#D4AF37;">👤 スタッフログイン</h2>
-            <p style="font-size:11px; color:#aaa; margin-top:0;">店舗タイムカードと同じシフト番号・パスワードでログインできます。</p>
-            <select name="shop_id" id="login_shop_id" onchange="previewLoginStaff()" required>
-                {% for s in shops %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
-            </select>
-            <input type="text" name="staff_code" id="login_staff_code" inputmode="numeric" pattern="[0-9]*" placeholder="🔢 シフト番号を入力 (例: 101)" oninput="previewLoginStaff()" required style="text-align:center; font-size:16px; font-weight:bold; letter-spacing:2px;">
-            <div id="loginStaffPreview" class="login-preview" style="color:#777;">番号を入力すると名前が表示されます</div>
-            <input type="password" name="staff_password" inputmode="numeric" placeholder="🔑 パスワード (初期: 0000)" required style="text-align:center;">
+            <input type="text" name="staff_code" inputmode="numeric" placeholder="シフト番号 (例: 101)" required>
+            <input type="password" name="password" placeholder="パスワード (初期: 0000)" required>
             <button type="submit">ログイン</button>
-            {% if auth_error %}<p style="color:#ff5252; font-size:12px; margin-top:8px; font-weight:bold;">⚠️ 店舗・シフト番号・パスワードのいずれかが間違っています。</p>{% endif %}
         </form>
-        
-        <script>
-            const allStaffsDb = {{ all_staffs_json|safe }};
-            function previewLoginStaff() {
-                const shopId = document.getElementById('login_shop_id').value;
-                const code = document.getElementById('login_staff_code').value.trim();
-                const previewEl = document.getElementById('loginStaffPreview');
-                if (!code) {
-                    previewEl.innerText = '番号を入力すると名前が表示されます';
-                    previewEl.style.color = '#777';
-                    return;
-                }
-                let matchedName = '';
-                for (const [name, info] of Object.entries(allStaffsDb)) {
-                    const sId = info.shop_id || 'shop1';
-                    const sCode = String(info.staff_code || '').trim();
-                    if (sId === shopId && sCode === code) {
-                        matchedName = name;
-                        break;
-                    }
-                }
-                if (matchedName) {
-                    previewEl.innerText = `👤 ${matchedName} さん`;
-                    previewEl.style.color = '#4caf50';
-                } else {
-                    previewEl.innerText = '⚠️ 選択中の店舗に該当番号がありません';
-                    previewEl.style.color = '#ff5252';
-                }
-            }
-        </script>
-
-        {% else %}
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-            <span style="font-size:13px; color:#D4AF37; font-weight:bold;">👤 {{ selected_staff }} さん <small style="color:#64b5f6;">(No.{{ staff_code }})</small></span>
-            <span id="staffRefreshCountdown" style="font-size:10px; color:#64b5f6;">🔄 自動更新まで 30秒</span>
-        </div>
-        <form method="GET" action="/staff" style="display:flex; gap:5px;">
-            <select name="year" onchange="this.form.submit()"><option value="2025" {% if current_year == 2025 %}selected{% endif %}>2025年</option><option value="2026" {% if current_year == 2026 %}selected{% endif %}>2026年</option></select>
-            <select name="month" onchange="this.form.submit()">{% for m in range(1,13) %}<option value="{{ m }}" {% if current_month == m %}selected{% endif %}>{{ m }}月</option>{% endfor %}</select>
-        </form>
-        
+        {% if login_error %}<p style="color:#ff5252; font-size:12px;">シフト番号またはパスワードが違います</p>{% endif %}
+    </div>
+    {% else %}
+    {{ clock_picker_partial|safe }}
+    <div class="card">
+        <div style="margin-bottom:12px; font-size:14px;">こんにちは、<strong>{{ staff_name }}</strong> さん（{{ shop_name }}）</div>
         <div class="tab-menu">
-            <div id="btn-t1" class="tab-btn active" onclick="window.staffActions.switchTab('t1', this)">📝 希望申請</div>
-            <div id="btn-t2" class="tab-btn" onclick="window.staffActions.switchTab('t2', this)">📅 確定シフト</div>
-            <div id="btn-t3" class="tab-btn" onclick="window.staffActions.switchTab('t3', this)">⏱️ 勤務履歴</div>
+            <button type="button" class="tab-btn active" onclick="showTab('pane-wish', this)">📝 希望提出</button>
+            <button type="button" class="tab-btn" onclick="showTab('pane-pub', this)">📅 確定シフト</button>
+            <button type="button" class="tab-btn" onclick="showTab('pane-pass', this)">🔑 パス変更</button>
         </div>
-
-        <!-- タブ1: 希望申請 -->
-        <div id="t1" class="tab-content active">
-            <div style="font-size:11px; color:#FFA726; margin-bottom:8px;">
-                前半締切: {{ deadline_first_str }}<br>
-                後半締切: {{ deadline_second_str }}
-            </div>
-            <form onsubmit="window.staffActions.submitWish(event)">
-                <input type="hidden" id="s_name" value="{{ selected_staff }}">
-                {% for d in all_days %}
-                {% set cur = staff_wishes.get(d.full_date, {}) %}
-                {% set p = cur.get('time', '').split('-') if '-' in cur.get('time', '') else ['', ''] %}
-                <div class="day-row" data-date="{{ d.full_date }}">
-                    <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
-                        <strong style="color:#D4AF37;">{{ d.date_str }}({{ d.weekday }})</strong>
-                        <select class="s-shift" style="width:100px; margin:0;" onchange="this.parentElement.nextElementSibling.style.display = this.value=='希望休' ? 'none' : 'flex'">
-                            <option value="-" {% if cur.get('shift') == '-' %}selected{% endif %}>未選択</option>
-                            <option value="出勤希望" {% if cur.get('shift') == '出勤希望' %}selected{% endif %}>出勤</option>
-                            <option value="希望休" {% if cur.get('shift') == '希望休' %}selected{% endif %}>休</option>
-                        </select>
-                    </div>
-                    <div class="s-time" style="display:{% if cur.get('shift') == '希望休' %}none{% else %}flex{% endif %}; gap:5px;">
-                        <select class="s-start" style="margin:0;"><option value="">開始</option>{% for t in time_options %}<option value="{{ t }}" {% if p[0] == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select>
-                        <select class="s-end" style="margin:0;"><option value="">終了</option>{% for t in time_options %}<option value="{{ t }}" {% if p[1] == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select>
-                    </div>
+        <div id="pane-wish" class="tab-pane active">
+            <p style="font-size:11px; color:#aaa;">提出期限：前半 {{ deadlines.deadline_first }} / 後半 {{ deadlines.deadline_second }}</p>
+            <form onsubmit="submitWish(event)">
+                <input type="date" id="w_date" required>
+                <select id="w_type" onchange="document.getElementById('w_time_box').style.display = (this.value === '希望休') ? 'none' : 'flex';">
+                    <option value="出勤希望">出勤希望</option>
+                    <option value="希望休">希望休</option>
+                </select>
+                <div id="w_time_box" style="display:flex; gap:8px; margin-bottom:10px;">
+                    <input type="hidden" id="w_start" value="">
+                    <input type="hidden" id="w_end" value="">
+                    <span id="disp_w_start" class="tp-trigger tp-form-btn"
+                          onclick="window.clockPicker.openRange('w_start', 'w_end', 'start', '🕒 希望時間を選択')">
+                        <span>開始時間</span><span>🕒</span>
+                    </span>
+                    <span id="disp_w_end" class="tp-trigger tp-form-btn"
+                          onclick="window.clockPicker.openRange('w_start', 'w_end', 'end', '🕒 希望時間を選択')">
+                        <span>終了時間</span><span>🕒</span>
+                    </span>
                 </div>
-                {% endfor %}
-                <button type="submit" style="background:#2E7D32; color:white;">一括提出</button>
+                <button type="submit">希望を提出する</button>
+            </form>
+            <h4 style="color:#D4AF37; font-size:13px; margin-top:15px;">提出済みの希望一覧</h4>
+            {% for w in my_wishes %}
+            <div class="row-item">
+                <span>{{ w.date }} : <strong>{{ w.shift }}</strong> {% if w.time and w.time != '-' %}({{ w.time }}){% endif %}</span>
+                <button type="button" onclick="deleteWish('{{ w.date }}')" style="width:auto; padding:4px 8px; background:#D32F2F; color:white; font-size:11px; margin:0;">取消</button>
+            </div>
+            {% endfor %}
+        </div>
+        <div id="pane-pub" class="tab-pane">
+            {% if my_published|length == 0 %}<p style="font-size:12px; color:#777;">公開済みのシフトはまだありません</p>{% endif %}
+            {% for p in my_published %}
+            <div class="row-item">
+                <span>{{ p.date }} : <strong>{{ p.shift }}</strong></span>
+                <span style="color:#FFA726;">{{ p.time or '時間指定なし' }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        <div id="pane-pass" class="tab-pane">
+            <form onsubmit="changeStaffPass(event)">
+                <input type="password" id="sp_new" placeholder="新しいパスワード" required>
+                <button type="submit">パスワードを変更</button>
             </form>
         </div>
-
-        <!-- タブ2: 確定シフト -->
-        <div id="t2" class="tab-content">
-            <p style="font-size:11px; color:#888; margin-top:0;">※日付をタップするとその日の出勤メンバーが表示されます</p>
-            <table class="staff-table">
-                <tr><th>日付</th><th>シフト</th><th>時間</th></tr>
-                {% for d in all_days %}
-                {% set s = staff_shifts.get(d.full_date) %}
-                {% if s and s.shift != '-' %}
-                <tr>
-                    <td><span class="clickable-date" onclick="window.staffActions.showDayMembers('{{ d.full_date }}', '{{ d.date_str }}({{ d.weekday }})')">{{ d.date_str }}({{ d.weekday }})</span></td>
-                    <td>{{ s.shift.split(' ')[0] }}</td>
-                    <td>{{ s.time_display }}</td>
-                </tr>
-                {% endif %}
-                {% endfor %}
-            </table>
-        </div>
-
-        <!-- タブ3: 勤務履歴・実働時間（給料は非表示） -->
-        <div id="t3" class="tab-content">
-            <div style="background:#262626; padding:12px; border-radius:6px; margin-bottom:12px; text-align:center;">
-                <div style="font-size:12px; color:#aaa;">今月の確定勤務実績</div>
-                <div style="font-size:18px; font-weight:bold; color:#D4AF37; margin-top:4px;">
-                    出勤日数: {{ total_shift_days }}日 ／ 総実働: {{ total_hours }}時間
-                </div>
-            </div>
-            <p style="font-size:11px; color:#888; margin-top:0;">※管理者承認後の確定時間（30分単位）が表示されます</p>
-            <table class="staff-table">
-                <tr><th>日付</th><th>状態</th><th>勤務時間</th><th>実働</th></tr>
-                {% for d in daily_work_details %}
-                <tr style="{% if not d.is_working %}color:#666;{% endif %}">
-                    <td>{{ d.date }}</td>
-                    <td>{{ d.shift }}</td>
-                    <td>{{ d.time_display }}</td>
-                    <td><strong>{{ d.hours }}h</strong></td>
-                </tr>
-                {% endfor %}
-            </table>
-        </div>
-
-        <div id="memberModal" class="modal">
-            <div class="modal-content">
-                <h3 id="modalDateTitle" style="color:#D4AF37; margin-top:0; border-bottom:1px solid #333; padding-bottom:8px;"></h3>
-                <div id="modalMemberList" style="font-size:13px; line-height:1.6; max-height:250px; overflow-y:auto; margin-bottom:15px;"></div>
-                <button onclick="document.getElementById('memberModal').style.display='none'" style="background:#95a5a6; color:white; width:100%;">閉じる</button>
-            </div>
-        </div>
-        
-        <script>
-            const allPublishedShifts = {{ all_published_json|safe }};
-
-            const savedStaffTab = sessionStorage.getItem('staffActiveTab');
-            if (savedStaffTab && document.getElementById(savedStaffTab)) {
-                document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-                document.getElementById(savedStaffTab).classList.add('active');
-                const btn = document.getElementById('btn-' + savedStaffTab);
-                if (btn) btn.classList.add('active');
-            }
-
-            let staffSec = 30;
-            setInterval(() => {
-                const activeTab = sessionStorage.getItem('staffActiveTab') || 't1';
-                const cdEl = document.getElementById('staffRefreshCountdown');
-                if (activeTab === 't1') {
-                    if (cdEl) cdEl.innerText = '⏸️ 入力中のため自動更新停止中';
-                    return;
-                }
-                staffSec--;
-                if (cdEl) cdEl.innerText = `🔄 自動更新まで ${staffSec}秒`;
-                if (staffSec <= 0) {
-                    const modalOpen = document.getElementById('memberModal').style.display === 'flex';
-                    if (!modalOpen) {
-                        if (cdEl) cdEl.innerText = '🔄 更新中...';
-                        location.reload();
-                    } else {
-                        staffSec = 10;
-                    }
-                }
-            }, 1000);
-
-            window.staffActions = {
-                switchTab: function(id, btn) {
-                    sessionStorage.setItem('staffActiveTab', id);
-                    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-                    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-                    document.getElementById(id).classList.add('active'); btn.classList.add('active');
-                    staffSec = 30;
-                },
-                manualRefresh: function() {
-                    fetch('/api/sync_from_sheets', { method: 'POST' })
-                    .then(() => location.reload())
-                    .catch(() => location.reload());
-                },
-                submitWish: function(e) {
-                    e.preventDefault();
-                    if(!confirm('提出しますか？')) return;
-                    let shifts = {};
-                    document.querySelectorAll('.day-row').forEach(row => {
-                        const shift = row.querySelector('.s-shift').value;
-                        const start = row.querySelector('.s-start').value;
-                        const end = row.querySelector('.s-end').value;
-                        shifts[row.getAttribute('data-date')] = { shift: shift, time: (shift !== '希望休' && (start||end)) ? `${start}-${end}` : '' };
-                    });
-                    fetch('/api/submit_wish_shifts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ staff_name: document.getElementById('s_name').value, shifts: shifts }) })
-                    .then(r => r.json()).then(d => { alert(d.message); location.reload(); }).catch(e => alert("通信エラー"));
-                },
-                showDayMembers: function(fullDate, dateDisplay) {
-                    document.getElementById('modalDateTitle').innerText = `📅 ${dateDisplay} の出勤メンバー`;
-                    const dayMembers = allPublishedShifts.filter(s => s.date === fullDate && s.shift !== '-' && s.shift !== '希望休');
-                    
-                    let html = '';
-                    if (dayMembers.length === 0) {
-                        html = '<p style="color:#888;">この日の出勤予定メンバーはいません。</p>';
-                    } else {
-                        html = '<table class="staff-table" style="width:100%;"><tr><th>名前</th><th>役割</th><th>時間</th></tr>';
-                        dayMembers.forEach(m => {
-                            const pos = m.shift.split(' ')[0];
-                            const timeStr = m.time ? (m.time.includes('-') ? m.time.replace('-', '〜') : m.time) : '時間指定なし';
-                            html += `<tr><td><strong>${m.staff_name}</strong></td><td>${pos}</td><td>${timeStr}</td></tr>`;
-                        });
-                        html += '</table>';
-                    }
-                    document.getElementById('modalMemberList').innerHTML = html;
-                    document.getElementById('memberModal').style.display = 'flex';
-                }
-            };
-        </script>
-        {% endif %}
     </div>
+    <script>
+        function showTab(id, btn) {
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById(id).classList.add('active');
+            btn.classList.add('active');
+        }
+        function submitWish(e) {
+            e.preventDefault();
+            const type = document.getElementById('w_type').value;
+            const st = document.getElementById('w_start').value, en = document.getElementById('w_end').value;
+            const timeStr = (type === '希望休') ? '-' : ((st || en) ? `${st}-${en}` : '-');
+            fetch('/api/staff_submit_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: document.getElementById('w_date').value, shift: type, time: timeStr }) })
+            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
+        }
+        function deleteWish(date) {
+            fetch('/api/staff_delete_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date }) })
+            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
+        }
+        function changeStaffPass(e) {
+            e.preventDefault();
+            fetch('/api/staff_change_password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ new_password: document.getElementById('sp_new').value }) })
+            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
+        }
+    </script>
+    {% endif %}
 </body>
 </html>
 """
 
 # ==========================================
-# ルーティング設定
+# ルーティング & API
 # ==========================================
+def get_current_shop(shop_id=None):
+    sid = shop_id or request.args.get('shop_id') or session.get('shop_id') or (shops[0]['id'] if shops else 'shop1')
+    for s in shops:
+        if s['id'] == sid:
+            session['shop_id'] = sid
+            return s
+    return shops[0] if shops else DEFAULT_SHOPS[0]
+
 @app.route('/')
 def index():
-    is_admin = session.get('is_admin', False)
-    shop_id = request.args.get('shop_id', session.get('active_shop_id', 'shop1'))
-    session['active_shop_id'] = shop_id
-    login_error = request.args.get('error') == '1'
-
-    current_shop = next((s for s in shops if s['id'] == shop_id), shops[0])
-
-    today = get_now_jst()
-    today_biz_str = get_business_date(today)
-    year, month = int(request.args.get('year', today.year)), int(request.args.get('month', today.month))
+    current_shop = get_current_shop()
+    now_jst = get_now_jst()
+    biz_today = get_business_date(now_jst)
+    year = int(request.args.get('year', now_jst.year))
+    month = int(request.args.get('month', now_jst.month))
     week_idx = request.args.get('week_idx', 'all')
     tc_view = request.args.get('tc_view', 'today')
-    first_half, second_half, month_title = get_month_days(year, month)
-    
-    shop_staffs = {name: info for name, info in staffs_db.items() if info.get('shop_id', 'shop1') == shop_id}
-    shop_wishes = [w for w in wishes_data if w.get('shop_id', 'shop1') == shop_id]
-    shop_shifts = [s for s in shifts_data if s.get('shop_id', 'shop1') == shop_id]
-    shop_actual = [a for a in actual_shifts_data if a.get('shop_id', 'shop1') == shop_id]
-    all_shop_timeclock = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == shop_id]
 
-    target_ym_prefix = f"{year}-{month:02d}-"
-    if tc_view == 'month':
-        raw_filtered = [t for t in all_shop_timeclock if t.get('date', '').startswith(target_ym_prefix)]
-    else:
-        raw_filtered = [t for t in all_shop_timeclock if t.get('date') == today_biz_str or t.get('approved') != '1']
+    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']}
+    shop_wishes = [w for w in wishes_data if w.get('shop_id', 'shop1') == current_shop['id']]
+    shop_shifts = [s for s in shifts_data if s.get('shop_id', 'shop1') == current_shop['id']]
 
-    filtered_timeclock = []
-    for t in raw_filtered:
-        t_copy = dict(t)
-        r_in = t_copy.get('rounded_in') or t_copy.get('clock_in', '')
-        r_out = t_copy.get('rounded_out') or t_copy.get('clock_out', '')
-        mins = calc_work_minutes(f"{r_in}-{r_out}") if (r_in and r_out) else 0
-        hrs = round(mins / 60.0, 1)
-        wage = shop_staffs.get(t_copy.get('staff_name', ''), {}).get('hourly_wage', 1100)
-        t_copy['calc_hours'] = hrs
-        t_copy['calc_pay'] = int(hrs * wage)
-        filtered_timeclock.append(t_copy)
-
-    today_staff_map = {}
-    for act in shop_actual:
-        if act.get('date') == today_biz_str and act.get('status') != '欠勤' and act.get('time'):
-            sname = act['staff_name']
-            mins = calc_work_minutes(act['time'])
-            if mins > 0:
-                hrs = round(mins / 60.0, 1)
-                wage = shop_staffs.get(sname, {}).get('hourly_wage', 1100)
-                today_staff_map[sname] = {
-                    'name': sname,
-                    'hours': hrs,
-                    'pay': int(hrs * wage),
-                    'is_confirmed': True
-                }
-
-    for t in all_shop_timeclock:
-        if t.get('date') == today_biz_str:
-            sname = t.get('staff_name', '')
-            if sname in today_staff_map:
+    all_shop_tc = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == current_shop['id']]
+    month_prefix = f"{year}-{month:02d}"
+    filtered_tc = []
+    for t in all_shop_tc:
+        if tc_view == 'today':
+            if t.get('date') != biz_today and t.get('approved') == '1':
                 continue
-            r_in = t.get('rounded_in') or t.get('clock_in', '')
-            r_out = t.get('rounded_out') or t.get('clock_out', '')
-            if r_in and r_out:
-                mins = calc_work_minutes(f"{r_in}-{r_out}")
-                if mins > 0:
-                    hrs = round(mins / 60.0, 1)
-                    wage = shop_staffs.get(sname, {}).get('hourly_wage', 1100)
-                    today_staff_map[sname] = {
-                        'name': sname,
-                        'hours': hrs,
-                        'pay': int(hrs * wage),
-                        'is_confirmed': (t.get('approved') == '1')
-                    }
-
-    today_items = list(today_staff_map.values())
-    today_labor_summary = {
-        'total_pay': sum(x['pay'] for x in today_items),
-        'staff_items': today_items
-    }
+        else:
+            if not str(t.get('date', '')).startswith(month_prefix):
+                continue
+        tc_copy = dict(t)
+        r_in = tc_copy.get('rounded_in') or tc_copy.get('clock_in')
+        r_out = tc_copy.get('rounded_out') or tc_copy.get('clock_out')
+        mins = calc_work_minutes(f"{r_in}-{r_out}") if (r_in and r_out) else 0
+        wage = shop_staffs.get(tc_copy.get('staff_name'), {}).get('hourly_wage', 1100)
+        tc_copy['calc_hours'] = round(mins / 60.0, 2)
+        tc_copy['calc_pay'] = int(round((mins / 60.0) * wage))
+        filtered_tc.append(tc_copy)
 
     admin_staff_summaries = {}
-    for staff_name, s_info in shop_staffs.items():
-        total_mins, total_days = 0, 0
-        for day_info in (first_half + second_half):
-            date = day_info['full_date']
-            if date > today_biz_str: continue
+    for s_name, s_info in shop_staffs.items():
+        days = 0
+        total_mins = 0
+        for act in actual_shifts_data:
+            if act.get('shop_id', 'shop1') == current_shop['id'] and act.get('staff_name') == s_name and str(act.get('date', '')).startswith(month_prefix) and act.get('status') != '欠勤':
+                days += 1
+                total_mins += calc_work_minutes(act.get('time', ''))
+        admin_staff_summaries[s_name] = {
+            'days': days,
+            'hours': round(total_mins / 60.0, 2),
+            'pay': int(round((total_mins / 60.0) * s_info.get('hourly_wage', 1100)))
+        }
 
-            act = next((item for item in shop_actual if item['staff_name'] == staff_name and item['date'] == date), None)
-            if act and act['status'] != '欠勤' and act.get('time'):
-                mins = calc_work_minutes(act['time'])
-                if mins > 0:
-                    total_days += 1
-                    total_mins += mins
+    today_items = []
+    today_total = 0
+    confirmed_names = set()
+    for act in actual_shifts_data:
+        if act.get('shop_id', 'shop1') == current_shop['id'] and act.get('date') == biz_today and act.get('status') != '欠勤':
+            sn = act.get('staff_name')
+            mins = calc_work_minutes(act.get('time', ''))
+            wage = shop_staffs.get(sn, {}).get('hourly_wage', 1100)
+            pay = int(round((mins / 60.0) * wage))
+            today_items.append({'name': sn, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': True})
+            today_total += pay
+            confirmed_names.add(sn)
+    for t in all_shop_tc:
+        if t.get('date') == biz_today and t.get('approved') != '1' and t.get('staff_name') not in confirmed_names:
+            r_in = t.get('rounded_in') or t.get('clock_in')
+            r_out = t.get('rounded_out') or t.get('clock_out')
+            if r_in and r_out:
+                sn = t.get('staff_name')
+                mins = calc_work_minutes(f"{r_in}-{r_out}")
+                wage = shop_staffs.get(sn, {}).get('hourly_wage', 1100)
+                pay = int(round((mins / 60.0) * wage))
+                today_items.append({'name': sn, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': False})
+                today_total += pay
 
-        th = round(total_mins / 60.0, 1)
-        admin_staff_summaries[staff_name] = {'days': total_days, 'hours': th, 'pay': int(th * s_info.get('hourly_wage', 1100))}
-
-    dl_first = deadline_settings.get('deadline_first', '')
-    dl_second = deadline_settings.get('deadline_second', '')
+    first_half, second_half, month_title = get_month_days(year, month)
+    weeks = get_month_weeks(year, month)
+    dl_f = deadline_settings.get('deadline_first', '').replace(' ', 'T')
+    dl_s = deadline_settings.get('deadline_second', '').replace(' ', 'T')
 
     return render_template_string(
         HTML_TEMPLATE,
-        shops=shops,
-        current_shop=current_shop,
-        is_admin=is_admin,
-        staffs=shop_staffs,
+        clock_picker_partial=CLOCK_PICKER_PARTIAL,
+        shops=shops, current_shop=current_shop, is_admin=session.get('is_admin', False),
+        login_error=request.args.get('error'), last_saved_str=last_saved_str,
+        current_year=year, current_month=month, selected_week_idx=week_idx, tc_view=tc_view,
+        weeks=weeks, first_half=first_half, second_half=second_half, month_title=month_title,
+        staffs=shop_staffs, wishes=shop_wishes, shifts=shop_shifts,
         requirements=required_settings,
-        first_half=first_half,
-        second_half=second_half,
-        weeks=get_month_weeks(year, month),
-        selected_week_idx=week_idx,
-        wishes=shop_wishes,
-        shifts=shop_shifts,
-        all_shop_timeclock=all_shop_timeclock,
-        timeclock_logs=filtered_timeclock,
-        today_labor_summary=today_labor_summary,
-        tc_view=tc_view,
-        time_options=TIME_OPTIONS,
-        month_title=month_title,
-        current_year=year,
-        current_month=month,
-        today_date_str=today_biz_str,
-        last_saved_str=last_saved_str,
-        deadline_first_val=dl_first.replace(' ', 'T') if dl_first else '',
-        deadline_second_val=dl_second.replace(' ', 'T') if dl_second else '',
+        deadline_first_val=dl_f, deadline_second_val=dl_s,
+        timeclock_logs=filtered_tc, all_shop_timeclock=all_shop_tc,
         admin_staff_summaries=admin_staff_summaries,
-        login_error=login_error
+        today_date_str=biz_today, today_labor_summary={'total_pay': today_total, 'staff_items': today_items}
     )
 
 @app.route('/admin_login', methods=['POST'])
 def admin_login():
     shop_id = request.form.get('shop_id', 'shop1')
-    if request.form.get('password') == admin_credentials['password']:
+    if request.form.get('password') == admin_credentials.get('password', '1234'):
         session['is_admin'] = True
-        return redirect(url_for('index', shop_id=shop_id))
-    return redirect(url_for('index', shop_id=shop_id, error='1'))
-
-@app.route('/admin/settings')
-def admin_settings(): 
-    if not session.get('is_admin'):
-        return redirect(url_for('index'))
-    return render_template_string(
-        SETTINGS_TEMPLATE,
-        shops=shops,
-        clock_pin=admin_credentials.get('clock_pin', '0000')
-    )
+        return redirect(f'/?shop_id={shop_id}')
+    return redirect(f'/?shop_id={shop_id}&error=1')
 
 @app.route('/logout')
 def logout():
     session.pop('is_admin', None)
-    session.pop('logged_staff', None)
-    session.pop('staff_shop_id', None)
-    session.pop('clock_unlocked', None)
-    return redirect(url_for('index'))
-
-@app.route('/staff_logout')
-def staff_logout():
-    session.pop('logged_staff', None)
-    session.pop('staff_shop_id', None)
-    return redirect(url_for('staff_page'))
+    return redirect('/')
 
 @app.route('/clock_mode')
 def clock_mode():
     shop_id = request.args.get('shop_id', 'shop1')
     session.pop('is_admin', None)
     session['clock_unlocked'] = True
-    return redirect(url_for('clock_page', shop_id=shop_id))
+    return redirect(f'/clock?shop_id={shop_id}')
 
-# --- 店舗タイムカード打刻画面 (/clock) ---
 @app.route('/clock')
 def clock_page():
-    shop_id = request.args.get('shop_id', 'shop1')
-    current_shop = next((s for s in shops if s['id'] == shop_id), shops[0])
-    shop_staffs = {name: info for name, info in staffs_db.items() if info.get('shop_id', 'shop1') == shop_id}
-    staff_code_map = {str(info.get('staff_code', '')).strip(): name for name, info in shop_staffs.items() if info.get('staff_code')}
-    today_str = get_business_date(get_now_jst())
-    today_logs = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == shop_id and t.get('date') == today_str]
-
+    current_shop = get_current_shop()
+    biz_today = get_business_date(get_now_jst())
+    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']}
+    code_map = {str(v.get('staff_code')): k for k, v in shop_staffs.items() if v.get('staff_code')}
+    today_logs = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == current_shop['id'] and t.get('date') == biz_today]
     return render_template_string(
         CLOCK_TEMPLATE,
-        shops=shops,
-        current_shop=current_shop,
-        staffs=shop_staffs,
-        staff_code_map_json=json.dumps(staff_code_map, ensure_ascii=False),
+        shops=shops, current_shop=current_shop,
         clock_unlocked=session.get('clock_unlocked', False),
-        pin_error=request.args.get('error') == '1',
-        today_str=today_str,
-        today_logs=today_logs
+        pin_error=request.args.get('error'),
+        staff_code_map_json=json.dumps(code_map, ensure_ascii=False),
+        today_str=biz_today, today_logs=today_logs
     )
 
 @app.route('/clock_unlock', methods=['POST'])
@@ -1813,435 +1804,304 @@ def clock_unlock():
     shop_id = request.form.get('shop_id', 'shop1')
     if request.form.get('clock_pin') == admin_credentials.get('clock_pin', '0000'):
         session['clock_unlocked'] = True
-        return redirect(url_for('clock_page', shop_id=shop_id))
-    return redirect(url_for('clock_page', shop_id=shop_id, error='1'))
+        return redirect(f'/clock?shop_id={shop_id}')
+    return redirect(f'/clock?shop_id={shop_id}&error=1')
+
+@app.route('/admin/settings')
+def admin_settings():
+    if not session.get('is_admin'):
+        return redirect('/')
+    return render_template_string(SETTINGS_TEMPLATE, shops=shops, clock_pin=admin_credentials.get('clock_pin', '0000'))
+
+@app.route('/staff')
+def staff_portal():
+    sname = session.get('staff_name')
+    if not sname or sname not in staffs_db:
+        return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=None, login_error=request.args.get('error'))
+    sinfo = staffs_db[sname]
+    sid = sinfo.get('shop_id', 'shop1')
+    shop_name = next((s['name'] for s in shops if s['id'] == sid), '店舗')
+    my_wishes = sorted([w for w in wishes_data if w.get('staff_name') == sname and w.get('shop_id', 'shop1') == sid], key=lambda x: x.get('date', ''))
+    my_pub = sorted([p for p in published_shifts_data if p.get('staff_name') == sname and p.get('shop_id', 'shop1') == sid and p.get('shift') not in ('-', '希望休')], key=lambda x: x.get('date', ''))
+    return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=sname, shop_name=shop_name, deadlines=deadline_settings, my_wishes=my_wishes, my_published=my_pub)
+
+@app.route('/staff_login', methods=['POST'])
+def staff_login():
+    code = request.form.get('staff_code', '').strip()
+    pw = request.form.get('password', '').strip()
+    for name, info in staffs_db.items():
+        if str(info.get('staff_code')) == code and str(info.get('password')) == pw:
+            session['staff_name'] = name
+            return redirect('/staff')
+    return redirect('/staff?error=1')
+
+@app.route('/staff_logout')
+def staff_logout():
+    session.pop('staff_name', None)
+    return redirect('/staff')
+
+@app.route('/api/sync_from_sheets', methods=['POST'])
+def api_sync_from_sheets():
+    ok = refresh_global_data()
+    return jsonify({'success': True, 'synced': ok, 'message': '最新データを同期しました'})
+
+@app.route('/api/update_shift', methods=['POST'])
+def api_update_shift():
+    d = request.json
+    sid, sname, dt, sh, tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['shift'], d.get('time', '')
+    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
+    if sh != '-' or tm:
+        shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': sh, 'time': tm})
+    save_data(immediate=False, targets=['Shifts'])
+    return jsonify({'success': True, 'saved_at': get_now_jst().strftime('%H:%M:%S')})
+
+@app.route('/api/apply_one_wish', methods=['POST'])
+def api_apply_one_wish():
+    d = request.json
+    sid, sname, dt, w_sh, w_tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['shift'], d.get('time', '')
+    assigned = '希望休' if w_sh == '希望休' else (staffs_db.get(sname, {}).get('default_position') or 'F (フロント)')
+    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
+    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': assigned, 'time': '' if w_sh == '希望休' else (w_tm if w_tm != '-' else '')})
+    save_data(immediate=True, targets=['Shifts'])
+    return jsonify({'success': True, 'message': f'{sname}さんの希望を反映しました'})
+
+@app.route('/api/apply_all_wishes', methods=['POST'])
+def api_apply_all_wishes():
+    sid = request.json.get('shop_id', 'shop1')
+    cnt = 0
+    for w in wishes_data:
+        if w.get('shop_id', 'shop1') != sid:
+            continue
+        sname, dt, w_sh, w_tm = w['staff_name'], w['date'], w['shift'], w.get('time', '')
+        assigned = '希望休' if w_sh == '希望休' else (staffs_db.get(sname, {}).get('default_position') or 'F (フロント)')
+        shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
+        shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': assigned, 'time': '' if w_sh == '希望休' else (w_tm if w_tm != '-' else '')})
+        cnt += 1
+    save_data(immediate=True, targets=['Shifts'])
+    return jsonify({'success': True, 'message': f'{cnt}件の希望シフトを一括反映しました'})
+
+@app.route('/api/generate_auto_shift', methods=['POST'])
+def api_generate_auto_shift():
+    d = request.json
+    sid, year, month, unit = d.get('shop_id', 'shop1'), int(d['year']), int(d['month']), str(d.get('unit', 'all'))
+    if unit == 'all':
+        f_half, s_half, _ = get_month_days(year, month)
+        target_days = f_half + s_half
+    else:
+        target_days = get_month_weeks(year, month)[int(unit)]
+    target_dates = {day['full_date'] for day in target_days}
+    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('date') in target_dates)]
+
+    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == sid}
+    wish_map = {(w['staff_name'], w['date']): w for w in wishes_data if w.get('shop_id', 'shop1') == sid}
+
+    for day in target_days:
+        dt = day['full_date']
+        req = dict(required_settings.get(day['weekday'], {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1}))
+        assigned_today = set()
+        for sname, sinfo in shop_staffs.items():
+            w = wish_map.get((sname, dt))
+            if w:
+                if w['shift'] == '希望休':
+                    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': '希望休', 'time': ''})
+                    assigned_today.add(sname)
+                else:
+                    pos = sinfo.get('default_position') or 'F (フロント)'
+                    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': pos, 'time': w.get('time', '') if w.get('time') != '-' else ''})
+                    assigned_today.add(sname)
+                    if pos in req and req[pos] > 0:
+                        req[pos] -= 1
+        for pos, needed in req.items():
+            for _ in range(needed):
+                cand = next((sn for sn, si in shop_staffs.items() if sn not in assigned_today and si.get('default_position') == pos), None)
+                if not cand:
+                    cand = next((sn for sn in shop_staffs if sn not in assigned_today), None)
+                if cand:
+                    shifts_data.append({'shop_id': sid, 'staff_name': cand, 'date': dt, 'shift': pos, 'time': '17:00-23:00'})
+                    assigned_today.add(cand)
+    save_data(immediate=True, targets=['Shifts'])
+    return jsonify({'success': True, 'message': '自動シフトを作成しました'})
+
+@app.route('/api/publish_shifts', methods=['POST'])
+def api_publish_shifts():
+    sid = request.json.get('shop_id', 'shop1')
+    published_shifts_data[:] = [x for x in published_shifts_data if x.get('shop_id', 'shop1') != sid] + [dict(x) for x in shifts_data if x.get('shop_id', 'shop1') == sid]
+    save_data(immediate=True, targets=['Published'])
+    return jsonify({'success': True, 'message': 'シフトを確定しスタッフ画面へ公開しました'})
+
+@app.route('/api/add_staff', methods=['POST'])
+def api_add_staff():
+    d = request.json
+    name = d['name'].strip()
+    if not name or name in staffs_db:
+        return jsonify({'success': False, 'message': '名前が空または既に登録されています'})
+    code = d.get('staff_code') or get_next_staff_code(staffs_db)
+    staffs_db[name] = {'password': '0000', 'hourly_wage': int(d.get('wage', 1100)), 'default_position': d.get('default_position', ''), 'shop_id': d.get('shop_id', 'shop1'), 'staff_code': code}
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': f'{name}さん（No.{code}）を追加しました'})
+
+@app.route('/api/update_staff_info', methods=['POST'])
+def api_update_staff_info():
+    d = request.json
+    name = d['staff_name']
+    if name not in staffs_db:
+        return jsonify({'success': False, 'message': 'スタッフが見つかりません'})
+    if d.get('staff_code'): staffs_db[name]['staff_code'] = d['staff_code']
+    if d.get('new_password'): staffs_db[name]['password'] = d['new_password']
+    if d.get('new_wage'): staffs_db[name]['hourly_wage'] = int(d['new_wage'])
+    staffs_db[name]['default_position'] = d.get('default_position', '')
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': 'スタッフ情報を更新しました'})
+
+@app.route('/api/delete_staff', methods=['POST'])
+def api_delete_staff():
+    name = request.json['name']
+    staffs_db.pop(name, None)
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': f'{name}さんを削除しました'})
+
+@app.route('/api/update_deadline', methods=['POST'])
+def api_update_deadline():
+    d = request.json
+    deadline_settings['deadline_first'] = d['deadline_first'].replace('T', ' ')
+    deadline_settings['deadline_second'] = d['deadline_second'].replace('T', ' ')
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': '提出期限を保存しました'})
+
+@app.route('/api/update_requirement', methods=['POST'])
+def api_update_requirement():
+    d = request.json
+    required_settings[d['day']] = {'K (キッチン)': int(d['req_k']), 'F (フロント)': int(d['req_f']), 'Y (やきば)': int(d['req_y'])}
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': f"{d['day']}曜日の必要人数を保存しました"})
+
+@app.route('/api/add_shop', methods=['POST'])
+def api_add_shop():
+    d = request.json
+    new_id = f"shop{len(shops) + 1}"
+    shops.append({'id': new_id, 'name': d['shop_name'], 'short_name': d['short_name']})
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': '新しい店舗を追加しました'})
+
+@app.route('/api/update_password', methods=['POST'])
+def api_update_password():
+    d = request.json
+    if d.get('new_password'): admin_credentials['password'] = d['new_password']
+    if d.get('new_clock_pin'): admin_credentials['clock_pin'] = d['new_clock_pin']
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': 'パスワード設定を保存しました'})
+
+@app.route('/api/update_actual_shift', methods=['POST'])
+def api_update_actual_shift():
+    d = request.json
+    sid, sname, dt, st, tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['status'], d.get('time', '')
+    actual_shifts_data[:] = [x for x in actual_shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
+    actual_shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'status': st, 'time': tm})
+    save_data(immediate=True, targets=['Actual'])
+    return jsonify({'success': True, 'message': '実績データを保存しました'})
+
+@app.route('/api/timeclock', methods=['POST'])
+def api_timeclock():
+    d = request.json
+    sid, code, pw, act = d.get('shop_id', 'shop1'), str(d.get('staff_code', '')).strip(), str(d.get('password', '')).strip(), d.get('action')
+    target_name = next((n for n, i in staffs_db.items() if i.get('shop_id', 'shop1') == sid and str(i.get('staff_code')) == code and str(i.get('password')) == pw), None)
+    if not target_name:
+        return jsonify({'success': False, 'message': 'シフト番号またはパスワードが正しくありません'})
+
+    now_jst = get_now_jst()
+    biz_date = get_business_date(now_jst)
+    now_hm = now_jst.strftime('%H:%M')
+
+    if act == 'in':
+        r_in = round_time_30min(now_hm, 'in')
+        timeclock_logs.append({'id': str(int(time.time() * 1000)), 'shop_id': sid, 'staff_name': target_name, 'date': biz_date, 'clock_in': now_hm, 'clock_out': '', 'rounded_in': r_in, 'rounded_out': '', 'approved': '0'})
+        save_data(immediate=True, targets=['TimeClock'])
+        return jsonify({'success': True, 'message': f'{target_name}さん おはようございます！\n出勤打刻: {now_hm}（丸め: {r_in}）'})
+    else:
+        open_log = next((t for t in reversed(timeclock_logs) if t.get('shop_id', 'shop1') == sid and t.get('staff_name') == target_name and not t.get('clock_out')), None)
+        if not open_log:
+            return jsonify({'success': False, 'message': '未退勤の出勤記録が見つかりません'})
+        r_out = round_time_30min(now_hm, 'out')
+        open_log['clock_out'] = now_hm
+        open_log['rounded_out'] = r_out
+        save_data(immediate=True, targets=['TimeClock'])
+        return jsonify({'success': True, 'message': f'{target_name}さん お疲れ様でした！\n退勤打刻: {now_hm}（丸め: {r_out}）'})
+
+@app.route('/api/approve_timeclock', methods=['POST'])
+def api_approve_timeclock():
+    d = request.json
+    lid, sid, sname, dt, cin, cout = str(d['id']), d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['clock_in'], d['clock_out']
+    for t in timeclock_logs:
+        if str(t.get('id')) == lid:
+            t['rounded_in'] = cin
+            t['rounded_out'] = cout
+            t['approved'] = '1'
+            break
+    actual_shifts_data[:] = [x for x in actual_shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
+    actual_shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'status': '定時', 'time': f"{cin}-{cout}"})
+    save_data(immediate=True, targets=['TimeClock', 'Actual'])
+    return jsonify({'success': True, 'message': f'{sname}さんの勤怠（{cin}〜{cout}）を確定しました'})
+
+@app.route('/api/delete_timeclock', methods=['POST'])
+def api_delete_timeclock():
+    lid = str(request.json['id'])
+    timeclock_logs[:] = [t for t in timeclock_logs if str(t.get('id')) != lid]
+    save_data(immediate=True, targets=['TimeClock'])
+    return jsonify({'success': True, 'message': '打刻ログを削除しました'})
+
+@app.route('/api/delete_month_timeclock', methods=['POST'])
+def api_delete_month_timeclock():
+    d = request.json
+    sid, prefix = d.get('shop_id', 'shop1'), f"{int(d['year'])}-{int(d['month']):02d}"
+    timeclock_logs[:] = [t for t in timeclock_logs if not (t.get('shop_id', 'shop1') == sid and str(t.get('date', '')).startswith(prefix))]
+    save_data(immediate=True, targets=['TimeClock'])
+    return jsonify({'success': True, 'message': f'{prefix}の打刻ログをすべて削除しました'})
 
 @app.route('/api/verify_admin_return', methods=['POST'])
-def verify_admin_return():
-    pw = request.json.get('password', '')
-    keep_clock_mode = request.json.get('keep_clock_mode', False)
-    if pw == admin_credentials['password']:
-        if not keep_clock_mode:
+def api_verify_admin_return():
+    d = request.json
+    if d.get('password') == admin_credentials.get('password', '1234'):
+        if not d.get('keep_clock_mode'):
             session['is_admin'] = True
         return jsonify({'success': True})
     return jsonify({'success': False})
 
-# --- スタッフ個人画面 (/staff) ---
-@app.route('/staff')
-def staff_page():
-    staff = session.get('logged_staff', '')
-    shop_id = session.get('staff_shop_id', 'shop1')
-    current_shop = next((s for s in shops if s['id'] == shop_id), shops[0])
+@app.route('/api/staff_submit_wish', methods=['POST'])
+def api_staff_submit_wish():
+    sname = session.get('staff_name')
+    if not sname:
+        return jsonify({'success': False, 'message': 'ログインが必要です'})
+    d = request.json
+    sid = staffs_db[sname].get('shop_id', 'shop1')
+    dt = d['date']
+    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == sid and w.get('staff_name') == sname and w.get('date') == dt)]
+    wishes_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': d['shift'], 'time': d.get('time', '-')})
+    save_data(immediate=True, targets=['Wishes'])
+    return jsonify({'success': True, 'message': 'シフト希望を提出しました'})
 
-    today = get_now_jst()
-    today_biz_str = get_business_date(today)
-    y, m = int(request.args.get('year', today.year)), int(request.args.get('month', today.month))
-    fh, sh, _ = get_month_days(y, m)
-    all_days = fh + sh
-    
-    shop_staffs = {name: info for name, info in staffs_db.items() if info.get('shop_id', 'shop1') == shop_id}
-    shop_wishes = [w for w in wishes_data if w.get('shop_id', 'shop1') == shop_id]
-    shop_published = [p for p in published_shifts_data if p.get('shop_id', 'shop1') == shop_id]
-    shop_actual = [a for a in actual_shifts_data if a.get('shop_id', 'shop1') == shop_id]
+@app.route('/api/staff_delete_wish', methods=['POST'])
+def api_staff_delete_wish():
+    sname = session.get('staff_name')
+    if not sname:
+        return jsonify({'success': False, 'message': 'ログインが必要です'})
+    sid = staffs_db[sname].get('shop_id', 'shop1')
+    dt = request.json['date']
+    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == sid and w.get('staff_name') == sname and w.get('date') == dt)]
+    save_data(immediate=True, targets=['Wishes'])
+    return jsonify({'success': True, 'message': '希望を取り消しました'})
 
-    w_data, s_data, details, days, hours = {}, {}, [], 0, 0.0
-    staff_code = ''
-    if staff in shop_staffs:
-        staff_code = shop_staffs[staff].get('staff_code', '')
-        w_data = {w['date']: w for w in shop_wishes if w['staff_name'] == staff}
-        s_data = {s['date']: {'shift': s['shift'], 'time_display': format_time_display(s['time'])} for s in shop_published if s['staff_name'] == staff}
-
-        tm = 0
-        for d in all_days:
-            dt = d['full_date']
-            if dt > today_biz_str: continue
-            ps = next((i for i in shop_published if i['staff_name'] == staff and i['date'] == dt), None)
-            act = next((i for i in shop_actual if i['staff_name'] == staff and i['date'] == dt), None)
-
-            tr, stat = '-', '-'
-            if act:
-                if act['status'] == '欠勤':
-                    stat = '欠勤'
-                elif act.get('time'):
-                    mins = calc_work_minutes(act['time'])
-                    if mins > 0:
-                        tr = act['time']
-                        stat = act['status']
-                        days += 1
-                        tm += mins
-                        dh = round(mins / 60.0, 1)
-                        details.append({'date': d['date_str'], 'shift': stat, 'time_display': format_time_display(tr), 'hours': dh, 'is_working': True})
-                        continue
-            elif ps and ps['shift'] == '希望休':
-                stat = '希望休'
-
-            details.append({'date': d['date_str'], 'shift': stat, 'time_display': format_time_display(tr), 'hours': 0.0, 'is_working': False})
-        hours = round(tm / 60.0, 1)
-
-    dl_f = deadline_settings.get('deadline_first', '未設定')
-    dl_s = deadline_settings.get('deadline_second', '未設定')
-    auth_error = request.args.get('error') == '1'
-
-    return render_template_string(
-        STAFF_TEMPLATE,
-        shops=shops,
-        current_shop=current_shop,
-        current_year=y,
-        current_month=m,
-        staffs=shop_staffs,
-        selected_staff=staff,
-        staff_code=staff_code,
-        logged_in=bool(staff),
-        all_days=all_days,
-        staff_wishes=w_data,
-        staff_shifts=s_data,
-        daily_work_details=details,
-        total_shift_days=days,
-        total_hours=hours,
-        time_options=TIME_OPTIONS,
-        deadline_first_str=dl_f.replace('T', ' '),
-        deadline_second_str=dl_s.replace('T', ' '),
-        auth_error=auth_error,
-        all_published_json=json.dumps(shop_published, ensure_ascii=False),
-        all_staffs_json=json.dumps(staffs_db, ensure_ascii=False)
-    )
-
-@app.route('/staff_login', methods=['POST'])
-def staff_login():
-    shop_id = request.form.get('shop_id', 'shop1')
-    staff_code = str(request.form.get('staff_code', '')).strip()
-    password = request.form.get('staff_password', '')
-
-    matched_name = next(
-        (name for name, info in staffs_db.items()
-         if info.get('shop_id', 'shop1') == shop_id and str(info.get('staff_code', '')).strip() == staff_code),
-        None
-    )
-
-    if matched_name and staffs_db[matched_name]['password'] == password:
-        session['logged_staff'] = matched_name
-        session['staff_shop_id'] = shop_id
-        return redirect(url_for('staff_page'))
-    return redirect(url_for('staff_page', error='1'))
-
-# ==========================================
-# 打刻・承認API（即時完全保存）
-# ==========================================
-@app.route('/api/timeclock', methods=['POST'])
-def api_timeclock():
-    shop_id = request.json.get('shop_id', 'shop1')
-    staff_code = str(request.json.get('staff_code', '')).strip()
-    password = request.json.get('password')
-    action = request.json.get('action')
-
-    staff_name = next(
-        (name for name, info in staffs_db.items()
-         if info.get('shop_id', 'shop1') == shop_id and str(info.get('staff_code', '')).strip() == staff_code),
-        None
-    )
-
-    if not staff_name:
-        return jsonify({'success': False, 'message': '⚠️ 該当するシフト番号が見つかりません'})
-    if staffs_db[staff_name]['password'] != password:
-        return jsonify({'success': False, 'message': '⚠️ パスワードが間違っています'})
-
-    now = get_now_jst()
-    biz_date = get_business_date(now)
-    time_str = now.strftime('%H:%M')
-
-    open_log = next((t for t in reversed(timeclock_logs) if t.get('shop_id', 'shop1') == shop_id and t['staff_name'] == staff_name and not t.get('clock_out')), None)
-
-    if action == 'in':
-        if open_log:
-            return jsonify({'success': False, 'message': f"⚠️ すでに {open_log['date']} {open_log['clock_in']} に出勤打刻済みです（先に退勤を押してください）。"})
-        r_in = round_time_30min(time_str, mode='in')
-        new_id = f"tc_{int(now.timestamp())}_{staff_name}"
-        timeclock_logs.append({
-            'id': new_id,
-            'shop_id': shop_id,
-            'staff_name': staff_name,
-            'date': biz_date,
-            'clock_in': time_str,
-            'clock_out': '',
-            'rounded_in': r_in,
-            'rounded_out': '',
-            'approved': '0'
-        })
-        save_data(immediate=True)
-        return jsonify({'success': True, 'message': f"✅ {staff_name} さんの出勤を完全保存しました（打刻: {time_str} / 計算開始: {r_in}）"})
-
-    elif action == 'out':
-        if not open_log:
-            return jsonify({'success': False, 'message': "⚠️ 出勤打刻が見つかりません。先に「出勤」を押してください。"})
-        r_out = round_time_30min(time_str, mode='out')
-        open_log['clock_out'] = time_str
-        open_log['rounded_out'] = r_out
-        save_data(immediate=True)
-        return jsonify({'success': True, 'message': f"✅ {staff_name} さんの退勤を完全保存しました（打刻: {open_log['clock_in']}〜{time_str}）"})
-
-    return jsonify({'success': False, 'message': '不正な操作です'})
-
-@app.route('/api/approve_timeclock', methods=['POST'])
-def api_approve_timeclock():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者権限が必要です'})
-    log_id = request.json.get('id')
-    shop_id = request.json.get('shop_id', 'shop1')
-    staff_name = request.json.get('staff_name')
-    date = request.json.get('date')
-    clock_in = request.json.get('clock_in')
-    clock_out = request.json.get('clock_out')
-
-    log = next((t for t in timeclock_logs if t.get('id') == log_id), None)
-    if log:
-        log['rounded_in'] = clock_in
-        log['rounded_out'] = clock_out
-        log['approved'] = '1'
-
-    time_range = f"{clock_in}-{clock_out}"
-    ex = next((a for a in actual_shifts_data if a.get('shop_id', 'shop1') == shop_id and a['staff_name'] == staff_name and a['date'] == date), None)
-    if ex:
-        ex['status'] = '打刻確定'
-        ex['time'] = time_range
-    else:
-        actual_shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date, 'status': '打刻確定', 'time': time_range})
-
-    save_data(immediate=True)
-    return jsonify({'success': True, 'message': f'{staff_name}さんの勤怠（{time_range}）を確定・保存しました'})
-
-@app.route('/api/delete_timeclock', methods=['POST'])
-def api_delete_timeclock():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者権限が必要です'})
-    log_id = request.json.get('id')
-    global timeclock_logs
-    timeclock_logs = [t for t in timeclock_logs if t.get('id') != log_id]
-    save_data(immediate=True)
-    return jsonify({'success': True, 'message': '削除しました'})
-
-@app.route('/api/delete_month_timeclock', methods=['POST'])
-def api_delete_month_timeclock():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者権限が必要です'})
-    shop_id = request.json.get('shop_id', 'shop1')
-    year = int(request.json.get('year'))
-    month = int(request.json.get('month'))
-    prefix = f"{year}-{month:02d}-"
-
-    global timeclock_logs
-    before_count = len(timeclock_logs)
-    timeclock_logs = [
-        t for t in timeclock_logs
-        if not (t.get('shop_id', 'shop1') == shop_id and t.get('date', '').startswith(prefix))
-    ]
-    deleted_count = before_count - len(timeclock_logs)
-    save_data(immediate=True)
-    return jsonify({'success': True, 'message': f'{year}年{month}月の打刻ログ（{deleted_count}件）をスプレッドシートから削除しました'})
-
-# --- 既存APIエンドポイント ---
-@app.route('/api/add_shop', methods=['POST'])
-def add_shop():
-    sn = request.json.get('shop_name')
-    short_n = request.json.get('short_name')
-    if sn and short_n:
-        new_id = f"shop{len(shops) + 1}"
-        shops.append({'id': new_id, 'name': sn, 'short_name': short_n})
-        save_data(immediate=True)
-        return jsonify({'success': True, 'message': '新しい店舗を追加しました'})
-    return jsonify({'success': False, 'message': '入力内容に問題があります'})
-
-@app.route('/api/add_staff', methods=['POST'])
-def add_staff():
-    name = request.json.get('name')
-    shop_id = request.json.get('shop_id', 'shop1')
-    code = str(request.json.get('staff_code', '')).strip()
-    if not code:
-        code = get_next_staff_code(staffs_db)
-    elif any(str(info.get('staff_code', '')).strip() == code and info.get('shop_id', 'shop1') == shop_id for info in staffs_db.values()):
-        return jsonify({'success': False, 'message': f'シフト番号「{code}」は同じ店舗ですでに使われています'})
-
-    if name and name not in staffs_db:
-        staffs_db[name] = {
-            'password': '0000',
-            'hourly_wage': int(request.json.get('wage', 1100)),
-            'default_position': request.json.get('default_position', ''),
-            'shop_id': shop_id,
-            'staff_code': code
-        }
-        save_data(immediate=True)
-        return jsonify({'success': True, 'message': f'追加完了（シフト番号: {code}）'})
-    return jsonify({'success': False, 'message': 'すでに登録されている名前か、入力に不備があります'})
-
-@app.route('/api/delete_staff', methods=['POST'])
-def delete_staff():
-    name = request.json.get('name')
-    if name in staffs_db:
-        del staffs_db[name]; save_data(immediate=True)
-        return jsonify({'success': True, 'message': '削除完了'})
-    return jsonify({'success': False, 'message': 'エラー'})
-
-@app.route('/api/update_staff_info', methods=['POST'])
-def update_staff_info():
-    sn = request.json.get('staff_name')
-    if sn in staffs_db:
-        new_code = str(request.json.get('staff_code', '')).strip()
-        shop_id = staffs_db[sn].get('shop_id', 'shop1')
-        if new_code:
-            if any(k != sn and str(v.get('staff_code', '')).strip() == new_code and v.get('shop_id', 'shop1') == shop_id for k, v in staffs_db.items()):
-                return jsonify({'success': False, 'message': f'シフト番号「{new_code}」は他のスタッフと重複しています'})
-            staffs_db[sn]['staff_code'] = new_code
-        if request.json.get('new_password'): staffs_db[sn]['password'] = request.json.get('new_password')
-        if request.json.get('new_wage'): staffs_db[sn]['hourly_wage'] = int(request.json.get('new_wage'))
-        if request.json.get('default_position') is not None: staffs_db[sn]['default_position'] = request.json.get('default_position')
-        save_data(immediate=True); return jsonify({'success': True, 'message': '更新完了'})
-    return jsonify({'success': False, 'message': 'エラー'})
-
-@app.route('/api/update_requirement', methods=['POST'])
-def update_requirement():
-    required_settings[request.json.get('day')] = {'K (キッチン)': int(request.json.get('req_k', 0)), 'F (フロント)': int(request.json.get('req_f', 0)), 'Y (やきば)': int(request.json.get('req_y', 0))}
-    save_data(immediate=True); return jsonify({'success': True, 'message': '更新完了'})
-
-@app.route('/api/update_deadline', methods=['POST'])
-def update_deadline():
-    df = request.json.get('deadline_first')
-    ds = request.json.get('deadline_second')
-    if df is not None and ds is not None:
-        deadline_settings['deadline_first'] = df.replace('T', ' ')
-        deadline_settings['deadline_second'] = ds.replace('T', ' ')
-        save_data(immediate=True)
-        return jsonify({'success': True, 'message': '締切日時を更新完了'})
-    return jsonify({'success': False, 'message': 'エラー'})
-
-@app.route('/api/update_password', methods=['POST'])
-def update_password():
-    np = request.json.get('new_password')
-    ncp = request.json.get('new_clock_pin')
-    if np:
-        admin_credentials['password'] = np
-    if ncp:
-        admin_credentials['clock_pin'] = ncp
-    save_data(immediate=True)
-    return jsonify({'success': True, 'message': 'パスワード設定を更新しました'})
-
-@app.route('/api/update_shift', methods=['POST'])
-def update_shift():
-    shop_id = request.json.get('shop_id', 'shop1')
-    sn, dt, sh, tm = request.json.get('staff_name'), request.json.get('date'), request.json.get('shift'), request.json.get('time', '')
-    ex = next((s for s in shifts_data if s.get('shop_id', 'shop1') == shop_id and s['staff_name'] == sn and s['date'] == dt), None)
-    if ex:
-        if sh == '-': shifts_data.remove(ex)
-        else: ex['shift'], ex['time'] = sh, tm
-    elif sh != '-': shifts_data.append({'shop_id': shop_id, 'staff_name': sn, 'date': dt, 'shift': sh, 'time': tm})
-    save_data(immediate=False)
-    return jsonify({'success': True, 'message': '更新完了', 'saved_at': get_now_jst().strftime('%H:%M:%S')})
-
-@app.route('/api/update_actual_shift', methods=['POST'])
-def update_actual_shift():
-    shop_id = request.json.get('shop_id', 'shop1')
-    sn, dt, st, tm = request.json.get('staff_name'), request.json.get('date'), request.json.get('status', '定時'), request.json.get('time', '')
-    ex = next((a for a in actual_shifts_data if a.get('shop_id', 'shop1') == shop_id and a['staff_name'] == sn and a['date'] == dt), None)
-    if ex: ex['status'], ex['time'] = st, tm
-    else: actual_shifts_data.append({'shop_id': shop_id, 'staff_name': sn, 'date': dt, 'status': st, 'time': tm})
-    save_data(immediate=True); return jsonify({'success': True, 'message': '保存完了'})
-
-@app.route('/api/publish_shifts', methods=['POST'])
-def publish_shifts():
-    shop_id = request.json.get('shop_id', 'shop1')
-    global published_shifts_data
-    published_shifts_data = [p for p in published_shifts_data if p.get('shop_id', 'shop1') != shop_id]
-    published_shifts_data.extend([dict(s) for s in shifts_data if s.get('shop_id', 'shop1') == shop_id])
-    save_data(immediate=True); return jsonify({'success': True, 'message': '確定・公開し、シートへ保存しました'})
-
-@app.route('/api/apply_one_wish', methods=['POST'])
-def apply_one_wish():
-    shop_id = request.json.get('shop_id', 'shop1')
-    sn, dt, sh, tm = request.json.get('staff_name'), request.json.get('date'), request.json.get('shift'), request.json.get('time', '')
-    ts = '希望休' if sh == '希望休' else staffs_db.get(sn, {}).get('default_position', 'K (キッチン)')
-    ex = next((s for s in shifts_data if s.get('shop_id', 'shop1') == shop_id and s['staff_name'] == sn and s['date'] == dt), None)
-    if ex: ex['shift'], ex['time'] = ts, tm
-    else: shifts_data.append({'shop_id': shop_id, 'staff_name': sn, 'date': dt, 'shift': ts, 'time': tm})
-    save_data(immediate=True); return jsonify({'success': True, 'message': '反映完了'})
-
-@app.route('/api/apply_all_wishes', methods=['POST'])
-def apply_all_wishes():
-    shop_id = request.json.get('shop_id', 'shop1')
-    shop_wishes = [w for w in wishes_data if w.get('shop_id', 'shop1') == shop_id]
-    for w in shop_wishes:
-        sn, dt, sh, tm = w['staff_name'], w['date'], w['shift'], w.get('time', '')
-        ts = '希望休' if sh == '希望休' else staffs_db.get(sn, {}).get('default_position', 'K (キッチン)')
-        ex = next((s for s in shifts_data if s.get('shop_id', 'shop1') == shop_id and s['staff_name'] == sn and s['date'] == dt), None)
-        if ex: ex['shift'], ex['time'] = ts, tm
-        else: shifts_data.append({'shop_id': shop_id, 'staff_name': sn, 'date': dt, 'shift': ts, 'time': tm})
-    save_data(immediate=True); return jsonify({'success': True, 'message': '一括反映完了'})
-
-@app.route('/api/submit_wish_shifts', methods=['POST'])
-def submit_wish_shifts():
-    global wishes_data
-    sn = request.json.get('staff_name')
-    shop_id = staffs_db.get(sn, {}).get('shop_id', 'shop1')
-    wishes_data = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == shop_id and w['staff_name'] == sn)]
-    for dt, info in request.json.get('shifts', {}).items():
-        if info['shift'] != '-': 
-            wishes_data.append({'shop_id': shop_id, 'staff_name': sn, 'date': dt, 'shift': info['shift'], 'time': info['time']})
-    save_data(immediate=True); return jsonify({'success': True, 'message': '提出完了（シートへ保存されました）'})
-
-@app.route('/api/generate_auto_shift', methods=['POST'])
-def generate_auto_shift():
-    shop_id = request.json.get('shop_id', 'shop1')
-    y, m, u = int(request.json.get('year')), int(request.json.get('month')), request.json.get('unit', 'all')
-    fh, sh, _ = get_month_days(y, m)
-    weeks = get_month_weeks(y, m)
-    
-    tds = set()
-    if u == 'all': tds = {d['full_date'] for d in (fh + sh)}
-    elif u.isdigit() and 0 <= int(u) < len(weeks): tds = {d['full_date'] for d in weeks[int(u)] if d['in_month']}
-    
-    if not tds: return jsonify({'success': False, 'message': '対象なし'})
-    global shifts_data
-    shifts_data = [s for s in shifts_data if not (s.get('shop_id', 'shop1') == shop_id and s['date'] in tds)]
-    s_list = [name for name, info in staffs_db.items() if info.get('shop_id', 'shop1') == shop_id]
-    
-    for d_info in (fh + sh):
-        dt_str = d_info['full_date']
-        if dt_str not in tds: continue
-        reqs = required_settings.get(d_info['weekday'], {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1})
-        assigned = set(); pos_c = {p: 0 for p in POSITIONS}
-        d_wishes = {w['staff_name']: w for w in wishes_data if w.get('shop_id', 'shop1') == shop_id and w['date'] == dt_str}
-
-        for s in s_list:
-            w = d_wishes.get(s)
-            if w and w.get('shift') == '出勤希望':
-                dp = staffs_db[s].get('default_position', 'K (キッチン)')
-                if pos_c[dp] < reqs.get(dp, 0):
-                    shifts_data.append({'shop_id': shop_id, 'staff_name': s, 'date': dt_str, 'shift': dp, 'time': w.get('time', '')}); assigned.add(s); pos_c[dp] += 1
-
-        for p, rc in reqs.items():
-            for s in s_list:
-                if pos_c[p] >= rc: break
-                if s in assigned or (d_wishes.get(s) and d_wishes.get(s).get('shift') == '希望休'): continue
-                if staffs_db[s].get('default_position', '') == p:
-                    shifts_data.append({'shop_id': shop_id, 'staff_name': s, 'date': dt_str, 'shift': p, 'time': d_wishes.get(s, {}).get('time', '')}); assigned.add(s); pos_c[p] += 1
-                    
-        for p, rc in reqs.items():
-            for s in s_list:
-                if pos_c[p] >= rc: break
-                if s in assigned or (d_wishes.get(s) and d_wishes.get(s).get('shift') == '希望休'): continue
-                shifts_data.append({'shop_id': shop_id, 'staff_name': s, 'date': dt_str, 'shift': p, 'time': d_wishes.get(s, {}).get('time', '')}); assigned.add(s); pos_c[p] += 1
-
-    save_data(immediate=True); return jsonify({'success': True, 'message': '自動作成完了'})
-
-@app.route('/api/sync_from_sheets', methods=['POST'])
-def sync_from_sheets_api():
-    global shops, staffs_db, required_settings, deadline_settings, wishes_data, shifts_data, published_shifts_data, actual_shifts_data, admin_credentials, timeclock_logs
-    new_data = load_data()
-    if new_data:
-        shops = new_data.get('shops', shops)
-        staffs_db, required_settings, deadline_settings = new_data['staffs_db'], new_data['required_settings'], new_data['deadline_settings']
-        wishes_data, shifts_data, published_shifts_data = new_data['wishes_data'], new_data['shifts_data'], new_data['published_shifts_data']
-        actual_shifts_data, admin_credentials = new_data['actual_shifts_data'], new_data['admin_credentials']
-        timeclock_logs = new_data.get('timeclock_logs', [])
-        return jsonify({'success': True, 'message': '同期完了'})
-    return jsonify({'success': False, 'message': 'エラー'})
+@app.route('/api/staff_change_password', methods=['POST'])
+def api_staff_change_password():
+    sname = session.get('staff_name')
+    if not sname or sname not in staffs_db:
+        return jsonify({'success': False, 'message': 'ログインが必要です'})
+    npw = request.json.get('new_password', '').strip()
+    if not npw:
+        return jsonify({'success': False, 'message': 'パスワードを入力してください'})
+    staffs_db[sname]['password'] = npw
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': 'パスワードを変更しました'})
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(host='0.0.0.0', port=port, debug=False)
