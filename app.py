@@ -53,6 +53,15 @@ def calc_work_minutes(time_range):
     except:
         return 0
 
+def format_date_with_weekday(date_str):
+    """'2026-12-05' -> '12/5 (土)'"""
+    try:
+        dt = datetime.strptime(date_str, '%Y-%m-%d')
+        wd = ['月', '火', '水', '木', '金', '土', '日'][dt.weekday()]
+        return f"{dt.month}/{dt.day} ({wd})"
+    except:
+        return date_str
+
 DEFAULT_SHOPS = [
     {'id': 'shop1', 'name': '久留米焼鳥 つかさ 本店', 'short_name': 'つかさ 本店'},
     {'id': 'shop2', 'name': '久留米焼鳥 つかさ 2号店', 'short_name': 'つかさ 2号店'}
@@ -1548,30 +1557,36 @@ STAFF_TEMPLATE = """
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>スタッフポータル</title>
     <style>
-        body { font-family: sans-serif; margin: 0; background: #121212; color: #E0E0E0; }
+        body { font-family: 'Noto Sans JP', sans-serif; margin: 0; background: #121212; color: #E0E0E0; }
         header { background: #1E1E1E; padding: 15px; border-bottom: 2px solid #D4AF37; display: flex; justify-content: space-between; align-items: center; }
-        .card { background: #1E1E1E; padding: 20px; border-radius: 8px; max-width: 480px; margin: 20px auto; width: 90%; border-left: 5px solid #D4AF37; }
+        .card { background: #1E1E1E; padding: 20px; border-radius: 8px; max-width: 500px; margin: 20px auto; width: 90%; border-left: 5px solid #D4AF37; box-sizing: border-box; }
         select, input, button { padding: 10px; width: 100%; box-sizing: border-box; margin-bottom: 10px; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; font-size: 14px; }
         button { background: #D4AF37; color: #121212; font-weight: bold; cursor: pointer; border: none; }
         .tab-menu { display: flex; gap: 4px; margin-bottom: 15px; }
-        .tab-btn { flex: 1; padding: 8px 4px; background: #262626; color: #E0E0E0; border: 1px solid #444; font-size: 12px; }
+        .tab-btn { flex: 1; padding: 9px 4px; background: #262626; color: #E0E0E0; border: 1px solid #444; font-size: 12px; }
         .tab-btn.active { background: #D4AF37; color: #121212; }
         .tab-pane { display: none; }
         .tab-pane.active { display: block; }
-        .row-item { background: #262626; padding: 10px; border-radius: 4px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+        .row-item { background: #262626; padding: 10px 12px; border-radius: 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; border: 1px solid #333; }
+        .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+        .summary-box { background: #181818; border: 1px solid #333; border-radius: 6px; padding: 10px 6px; text-align: center; }
+        .summary-label { font-size: 10px; color: #aaa; margin-bottom: 4px; }
+        .summary-val { font-size: 16px; font-weight: bold; color: #FFA726; font-variant-numeric: tabular-nums; }
+        .hours-badge { background: rgba(76, 175, 80, 0.18); color: #81c784; border: 1px solid #2e7d32; padding: 3px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; }
+        .pending-badge { background: rgba(230, 126, 34, 0.2); color: #ffb74d; border: 1px solid #e67e22; padding: 2px 6px; border-radius: 4px; font-size: 10px; }
     </style>
 </head>
 <body>
     <header>
         <strong style="color:#D4AF37;">👤 スタッフ専用ページ</strong>
-        {% if staff_name %}<a href="/staff_logout" style="color:#ff5252; font-size:12px;">ログアウト</a>{% endif %}
+        {% if staff_name %}<a href="/staff_logout" style="color:#ff5252; font-size:12px; text-decoration:none;">ログアウト</a>{% endif %}
     </header>
     {% if not staff_name %}
     <div class="card">
         <h3 style="margin-top:0; color:#D4AF37;">🔑 スタッフログイン</h3>
         <form method="POST" action="/staff_login">
             <input type="text" name="staff_code" inputmode="numeric" placeholder="シフト番号 (例: 101)" required>
-            <input type="password" name="password" placeholder="パスワード (初期: 0000)" required>
+            <input type="password" name="password" placeholder="パスワード" required>
             <button type="submit">ログイン</button>
         </form>
         {% if login_error %}<p style="color:#ff5252; font-size:12px;">シフト番号またはパスワードが違います</p>{% endif %}
@@ -1581,11 +1596,13 @@ STAFF_TEMPLATE = """
     <div class="card">
         <div style="margin-bottom:12px; font-size:14px;">こんにちは、<strong>{{ staff_name }}</strong> さん（{{ shop_name }}）</div>
         <div class="tab-menu">
-            <button type="button" class="tab-btn active" onclick="showTab('pane-wish', this)">📝 希望提出</button>
-            <button type="button" class="tab-btn" onclick="showTab('pane-pub', this)">📅 確定シフト</button>
-            <button type="button" class="tab-btn" onclick="showTab('pane-pass', this)">🔑 パス変更</button>
+            <button type="button" id="btn-pane-wish" class="tab-btn {% if active_tab == 'pane-wish' %}active{% endif %}" onclick="showTab('pane-wish', this)">📝 希望提出</button>
+            <button type="button" id="btn-pane-pub" class="tab-btn {% if active_tab == 'pane-pub' %}active{% endif %}" onclick="showTab('pane-pub', this)">📅 確定シフト</button>
+            <button type="button" id="btn-pane-actual" class="tab-btn {% if active_tab == 'pane-actual' %}active{% endif %}" onclick="showTab('pane-actual', this)">⏱️ 勤務実績</button>
         </div>
-        <div id="pane-wish" class="tab-pane active">
+
+        <!-- タブ1: 希望提出 -->
+        <div id="pane-wish" class="tab-pane {% if active_tab == 'pane-wish' %}active{% endif %}">
             <p style="font-size:11px; color:#aaa;">提出期限：前半 {{ deadlines.deadline_first }} / 後半 {{ deadlines.deadline_second }}</p>
             <form onsubmit="submitWish(event)">
                 <input type="date" id="w_date" required>
@@ -1608,27 +1625,79 @@ STAFF_TEMPLATE = """
                 <button type="submit">希望を提出する</button>
             </form>
             <h4 style="color:#D4AF37; font-size:13px; margin-top:15px;">提出済みの希望一覧</h4>
+            {% if my_wishes|length == 0 %}<p style="font-size:12px; color:#777;">提出済みの希望はありません</p>{% endif %}
             {% for w in my_wishes %}
             <div class="row-item">
-                <span>{{ w.date }} : <strong>{{ w.shift }}</strong> {% if w.time and w.time != '-' %}({{ w.time }}){% endif %}</span>
+                <span>{{ w.date_label }} : <strong>{{ w.shift }}</strong> {% if w.time and w.time != '-' %}({{ w.time }}){% endif %}</span>
                 <button type="button" onclick="deleteWish('{{ w.date }}')" style="width:auto; padding:4px 8px; background:#D32F2F; color:white; font-size:11px; margin:0;">取消</button>
             </div>
             {% endfor %}
         </div>
-        <div id="pane-pub" class="tab-pane">
+
+        <!-- タブ2: 確定シフト -->
+        <div id="pane-pub" class="tab-pane {% if active_tab == 'pane-pub' %}active{% endif %}">
             {% if my_published|length == 0 %}<p style="font-size:12px; color:#777;">公開済みのシフトはまだありません</p>{% endif %}
             {% for p in my_published %}
             <div class="row-item">
-                <span>{{ p.date }} : <strong>{{ p.shift }}</strong></span>
+                <span>{{ p.date_label }} : <strong>{{ p.shift }}</strong></span>
                 <span style="color:#FFA726;">{{ p.time or '時間指定なし' }}</span>
             </div>
             {% endfor %}
         </div>
-        <div id="pane-pass" class="tab-pane">
-            <form onsubmit="changeStaffPass(event)">
-                <input type="password" id="sp_new" placeholder="新しいパスワード" required>
-                <button type="submit">パスワードを変更</button>
+
+        <!-- タブ3: 勤務実績（いつ何時間入ったか） -->
+        <div id="pane-actual" class="tab-pane {% if active_tab == 'pane-actual' %}active{% endif %}">
+            <form method="GET" action="/staff" style="display:flex; gap:6px; margin-bottom:12px;">
+                <input type="hidden" name="tab" value="pane-actual">
+                <select name="year" onchange="this.form.submit()" style="margin-bottom:0;">
+                    <option value="2025" {% if current_year == 2025 %}selected{% endif %}>2025年</option>
+                    <option value="2026" {% if current_year == 2026 %}selected{% endif %}>2026年</option>
+                    <option value="2027" {% if current_year == 2027 %}selected{% endif %}>2027年</option>
+                </select>
+                <select name="month" onchange="this.form.submit()" style="margin-bottom:0;">
+                    {% for m in range(1, 13) %}<option value="{{ m }}" {% if current_month == m %}selected{% endif %}>{{ m }}月</option>{% endfor %}
+                </select>
             </form>
+
+            <div class="summary-grid">
+                <div class="summary-box">
+                    <div class="summary-label">確定出勤日数</div>
+                    <div class="summary-val">{{ actual_summary.days }} 日</div>
+                </div>
+                <div class="summary-box">
+                    <div class="summary-label">合計労働時間</div>
+                    <div class="summary-val">{{ actual_summary.hours }} h</div>
+                </div>
+                <div class="summary-box">
+                    <div class="summary-label">概算給料</div>
+                    <div class="summary-val">￥{{ "{:,}".format(actual_summary.pay) }}</div>
+                </div>
+            </div>
+
+            <h4 style="color:#D4AF37; font-size:13px; margin:0 0 8px 0;">📋 {{ current_year }}年{{ current_month }}月の勤務履歴</h4>
+            {% if my_actual_records|length == 0 and my_pending_logs|length == 0 %}
+                <p style="font-size:12px; color:#777; text-align:center; padding:12px 0;">この月の勤務記録はまだありません</p>
+            {% else %}
+                {% for rec in my_actual_records %}
+                <div class="row-item">
+                    <div>
+                        <div style="font-weight:bold;">{{ rec.date_label }} <small style="color:#aaa; font-weight:normal;">[{{ rec.status }}]</small></div>
+                        <div style="font-size:12px; color:#FFA726; margin-top:2px;">🕒 {{ rec.time_disp }}</div>
+                    </div>
+                    <span class="hours-badge">{{ rec.hours }} 時間</span>
+                </div>
+                {% endfor %}
+
+                {% for plog in my_pending_logs %}
+                <div class="row-item" style="border-left: 3px solid #e67e22;">
+                    <div>
+                        <div style="font-weight:bold;">{{ plog.date_label }} <span class="pending-badge">打刻確認中</span></div>
+                        <div style="font-size:12px; color:#ccc; margin-top:2px;">🕒 {{ plog.time_disp }}</div>
+                    </div>
+                    <span style="font-size:12px; color:#ffb74d; font-weight:bold;">{{ plog.hours_disp }}</span>
+                </div>
+                {% endfor %}
+            {% endif %}
         </div>
     </div>
     <script>
@@ -1644,16 +1713,11 @@ STAFF_TEMPLATE = """
             const st = document.getElementById('w_start').value, en = document.getElementById('w_end').value;
             const timeStr = (type === '希望休') ? '-' : ((st || en) ? `${st}-${en}` : '-');
             fetch('/api/staff_submit_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: document.getElementById('w_date').value, shift: type, time: timeStr }) })
-            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
+            .then(r => r.json()).then(d => { alert(d.message); if (d.success) window.location.href = '/staff?tab=pane-wish'; });
         }
         function deleteWish(date) {
             fetch('/api/staff_delete_wish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date }) })
-            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
-        }
-        function changeStaffPass(e) {
-            e.preventDefault();
-            fetch('/api/staff_change_password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ new_password: document.getElementById('sp_new').value }) })
-            .then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); });
+            .then(r => r.json()).then(d => { alert(d.message); if (d.success) window.location.href = '/staff?tab=pane-wish'; });
         }
     </script>
     {% endif %}
@@ -1818,12 +1882,99 @@ def staff_portal():
     sname = session.get('staff_name')
     if not sname or sname not in staffs_db:
         return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=None, login_error=request.args.get('error'))
+
+    now_jst = get_now_jst()
+    year = int(request.args.get('year', now_jst.year))
+    month = int(request.args.get('month', now_jst.month))
+    active_tab = request.args.get('tab', 'pane-wish')
+    if active_tab not in ('pane-wish', 'pane-pub', 'pane-actual'):
+        active_tab = 'pane-wish'
+
     sinfo = staffs_db[sname]
     sid = sinfo.get('shop_id', 'shop1')
+    wage = sinfo.get('hourly_wage', 1100)
     shop_name = next((s['name'] for s in shops if s['id'] == sid), '店舗')
-    my_wishes = sorted([w for w in wishes_data if w.get('staff_name') == sname and w.get('shop_id', 'shop1') == sid], key=lambda x: x.get('date', ''))
-    my_pub = sorted([p for p in published_shifts_data if p.get('staff_name') == sname and p.get('shop_id', 'shop1') == sid and p.get('shift') not in ('-', '希望休')], key=lambda x: x.get('date', ''))
-    return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=sname, shop_name=shop_name, deadlines=deadline_settings, my_wishes=my_wishes, my_published=my_pub)
+
+    my_wishes = []
+    for w in sorted([w for w in wishes_data if w.get('staff_name') == sname and w.get('shop_id', 'shop1') == sid], key=lambda x: x.get('date', '')):
+        wc = dict(w)
+        wc['date_label'] = format_date_with_weekday(w.get('date', ''))
+        my_wishes.append(wc)
+
+    my_pub = []
+    for p in sorted([p for p in published_shifts_data if p.get('staff_name') == sname and p.get('shop_id', 'shop1') == sid and p.get('shift') not in ('-', '希望休')], key=lambda x: x.get('date', '')):
+        pc = dict(p)
+        pc['date_label'] = format_date_with_weekday(p.get('date', ''))
+        my_pub.append(pc)
+
+    # 選択年月の勤務実績（確定データ）集計
+    month_prefix = f"{year}-{month:02d}"
+    my_actual_records = []
+    confirmed_dates = set()
+    total_days = 0
+    total_mins = 0
+
+    raw_actuals = sorted(
+        [a for a in actual_shifts_data if a.get('staff_name') == sname and a.get('shop_id', 'shop1') == sid and str(a.get('date', '')).startswith(month_prefix)],
+        key=lambda x: x.get('date', '')
+    )
+    for act in raw_actuals:
+        dt_str = act.get('date', '')
+        confirmed_dates.add(dt_str)
+        st = act.get('status', '定時')
+        tm = act.get('time', '')
+        mins = 0 if st == '欠勤' else calc_work_minutes(tm)
+        if st != '欠勤':
+            total_days += 1
+            total_mins += mins
+        my_actual_records.append({
+            'date': dt_str,
+            'date_label': format_date_with_weekday(dt_str),
+            'status': st,
+            'time_disp': tm if tm else '時間未設定',
+            'hours': round(mins / 60.0, 2)
+        })
+
+    # 未承認打刻ログ（まだ確定実績に反映されていない当月の打刻）
+    my_pending_logs = []
+    raw_tc = sorted(
+        [t for t in timeclock_logs if t.get('staff_name') == sname and t.get('shop_id', 'shop1') == sid and str(t.get('date', '')).startswith(month_prefix) and t.get('approved') != '1'],
+        key=lambda x: x.get('date', '')
+    )
+    for t in raw_tc:
+        dt_str = t.get('date', '')
+        if dt_str in confirmed_dates:
+            continue
+        r_in = t.get('rounded_in') or t.get('clock_in')
+        r_out = t.get('rounded_out') or t.get('clock_out')
+        if r_in and r_out:
+            mins = calc_work_minutes(f"{r_in}-{r_out}")
+            hours_disp = f"約 {round(mins / 60.0, 2)} 時間"
+            time_disp = f"{r_in} 〜 {r_out}"
+        else:
+            hours_disp = "勤務中"
+            time_disp = f"{t.get('clock_in', '')} 〜 勤務中"
+        my_pending_logs.append({
+            'date_label': format_date_with_weekday(dt_str),
+            'time_disp': time_disp,
+            'hours_disp': hours_disp
+        })
+
+    actual_summary = {
+        'days': total_days,
+        'hours': round(total_mins / 60.0, 2),
+        'pay': int(round((total_mins / 60.0) * wage))
+    }
+
+    return render_template_string(
+        STAFF_TEMPLATE,
+        clock_picker_partial=CLOCK_PICKER_PARTIAL,
+        staff_name=sname, shop_name=shop_name, deadlines=deadline_settings,
+        current_year=year, current_month=month, active_tab=active_tab,
+        my_wishes=my_wishes, my_published=my_pub,
+        my_actual_records=my_actual_records, my_pending_logs=my_pending_logs,
+        actual_summary=actual_summary
+    )
 
 @app.route('/staff_login', methods=['POST'])
 def staff_login():
@@ -2089,18 +2240,6 @@ def api_staff_delete_wish():
     wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == sid and w.get('staff_name') == sname and w.get('date') == dt)]
     save_data(immediate=True, targets=['Wishes'])
     return jsonify({'success': True, 'message': '希望を取り消しました'})
-
-@app.route('/api/staff_change_password', methods=['POST'])
-def api_staff_change_password():
-    sname = session.get('staff_name')
-    if not sname or sname not in staffs_db:
-        return jsonify({'success': False, 'message': 'ログインが必要です'})
-    npw = request.json.get('new_password', '').strip()
-    if not npw:
-        return jsonify({'success': False, 'message': 'パスワードを入力してください'})
-    staffs_db[sname]['password'] = npw
-    save_data(immediate=True, targets=['Staff'])
-    return jsonify({'success': True, 'message': 'パスワードを変更しました'})
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
