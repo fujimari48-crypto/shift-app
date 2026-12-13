@@ -1506,12 +1506,36 @@ STAFF_TEMPLATE = """
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
     .row-item { background: #262626; padding: 10px 12px; border-radius: 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; border: 1px solid #333; }
+    .row-clickable { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+    .row-clickable:hover { border-color: #D4AF37; background: #2e2e2e; }
+    .date-link { text-decoration: underline; text-decoration-color: #D4AF37; text-underline-offset: 3px; cursor: pointer; }
+    .member-chip { font-size: 11px; color: #64b5f6; background: rgba(100, 181, 246, 0.14); border: 1px solid #1976d2; padding: 2px 7px; border-radius: 10px; margin-left: 6px; white-space: nowrap; }
+    .wish-date-status { display: none; background: #18222e; border: 1px solid #1976d2; border-radius: 6px; padding: 9px 11px; margin: -2px 0 10px 0; }
+    .today-btn { background: linear-gradient(135deg, #2a3b4c, #1c2836); color: #90caf9; border: 1px solid #1976d2; padding: 11px 12px; border-radius: 6px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .today-btn:hover { border-color: #D4AF37; color: #fff; }
+    .date-check-bar { display: flex; gap: 6px; align-items: center; background: #181818; border: 1px solid #333; border-radius: 6px; padding: 6px 10px; margin-bottom: 12px; }
+    .date-check-bar label { font-size: 11px; color: #aaa; white-space: nowrap; }
+    .date-check-bar input[type="date"] { margin: 0; padding: 5px 8px; font-size: 12px; flex: 1; }
     .summary-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 14px; }
     .summary-box { background: #181818; border: 1px solid #333; border-radius: 6px; padding: 10px 6px; text-align: center; }
     .summary-label { font-size: 11px; color: #aaa; margin-bottom: 4px; }
     .summary-val { font-size: 18px; font-weight: bold; color: #FFA726; font-variant-numeric: tabular-nums; }
     .hours-badge { background: rgba(76, 175, 80, 0.18); color: #81c784; border: 1px solid #2e7d32; padding: 3px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; }
     .pending-badge { background: rgba(230, 126, 34, 0.2); color: #ffb74d; border: 1px solid #e67e22; padding: 2px 6px; border-radius: 4px; font-size: 10px; }
+    .dm-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.82); z-index: 9999; justify-content: center; align-items: center; padding: 16px; }
+    .dm-modal { background: #1E1E1E; border: 1px solid #D4AF37; border-radius: 12px; padding: 18px; width: 100%; max-width: 380px; max-height: 82vh; display: flex; flex-direction: column; box-shadow: 0 12px 30px rgba(0,0,0,0.9); }
+    .dm-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; padding-bottom: 10px; margin-bottom: 10px; }
+    .dm-nav { display: flex; gap: 6px; margin-bottom: 10px; }
+    .dm-nav button { margin: 0; padding: 6px; font-size: 11px; background: #262626; color: #E0E0E0; border: 1px solid #444; }
+    .dm-nav button:hover { border-color: #D4AF37; color: #D4AF37; }
+    .dm-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+    .dm-member { background: #262626; border: 1px solid #333; border-radius: 6px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+    .dm-member.is-me { border-color: #D4AF37; background: rgba(212, 175, 55, 0.12); }
+    .pos-tag { font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px; }
+    .pos-K { background: rgba(244, 67, 54, 0.22); color: #ff8a80; border: 1px solid #c62828; }
+    .pos-F { background: rgba(33, 150, 243, 0.22); color: #82b1ff; border: 1px solid #1565c0; }
+    .pos-Y { background: rgba(76, 175, 80, 0.22); color: #a5d6a7; border: 1px solid #2e7d32; }
+    .pos-other { background: #333; color: #ccc; }
   </style>
 </head>
 <body>
@@ -1543,7 +1567,8 @@ STAFF_TEMPLATE = """
     <div id="pane-wish" class="tab-pane {% if active_tab == 'pane-wish' %}active{% endif %}">
       <p style="font-size:11px; color:#aaa;">提出期限：前半 {{ deadlines.deadline_first }} / 後半 {{ deadlines.deadline_second }}</p>
       <form onsubmit="submitWish(event)">
-        <input type="date" id="w_date" required>
+        <input type="date" id="w_date" required onchange="onWishDateChange()" oninput="onWishDateChange()">
+        <div id="w_date_status_box" class="wish-date-status"></div>
         <select id="w_type" onchange="document.getElementById('w_time_box').style.display = (this.value === '希望休') ? 'none' : 'flex';">
           <option value="出勤希望">出勤希望</option>
           <option value="希望休">希望休</option>
@@ -1563,25 +1588,43 @@ STAFF_TEMPLATE = """
       <h4 style="color:#D4AF37; font-size:13px; margin-top:15px;">提出済みの希望一覧</h4>
       {% if my_wishes|length == 0 %}<p style="font-size:12px; color:#777;">提出済みの希望はありません</p>{% endif %}
       {% for w in my_wishes %}
-      <div class="row-item">
-        <span>{{ w.date_label }} : <strong>{{ w.shift }}</strong> {% if w.time and w.time != '-' %}({{ w.time }}){% endif %}</span>
-        <button type="button" onclick="deleteWish('{{ w.date }}')" style="width:auto; padding:4px 8px; background:#D32F2F; color:white; font-size:11px; margin:0;">取消</button>
+      <div class="row-item row-clickable" onclick="openDayMembers('{{ w.date }}')">
+        <span>
+          <span class="date-link">{{ w.date_label }}</span> : <strong>{{ w.shift }}</strong> {% if w.time and w.time != '-' %}({{ w.time }}){% endif %}
+          <span class="member-chip">確定 {{ w.member_count }}名</span>
+        </span>
+        <button type="button" onclick="event.stopPropagation(); deleteWish('{{ w.date }}')" style="width:auto; padding:4px 8px; background:#D32F2F; color:white; font-size:11px; margin:0;">取消</button>
       </div>
       {% endfor %}
     </div>
 
     <!-- タブ2: 確定シフト -->
     <div id="pane-pub" class="tab-pane {% if active_tab == 'pane-pub' %}active{% endif %}">
-      {% if my_published|length == 0 %}<p style="font-size:12px; color:#777;">公開済みのシフトはまだありません</p>{% endif %}
+      <button type="button" class="today-btn" onclick="openDayMembers('{{ biz_today }}')">
+        <span>👀 今日（{{ today_label }}）の出勤メンバーを見る</span>
+        <span style="font-weight:bold; color:#D4AF37;">{{ today_member_count }}名 ›</span>
+      </button>
+
+      <div class="date-check-bar">
+        <label for="check_member_date">📅 他の日の出勤を見る:</label>
+        <input type="date" id="check_member_date" value="{{ biz_today }}" onchange="if(this.value) openDayMembers(this.value)">
+      </div>
+
+      <p style="font-size:11px; color:#aaa; margin:0 0 8px 0;">💡 日付をタップすると、その日の出勤メンバーを確認できます</p>
+
+      {% if my_published|length == 0 %}<p style="font-size:12px; color:#777;">あなたの公開済みシフトはまだありません</p>{% endif %}
       {% for p in my_published %}
-      <div class="row-item">
-        <span>{{ p.date_label }} : <strong>{{ p.shift }}</strong></span>
-        <span style="color:#FFA726;">{{ p.time or '時間指定なし' }}</span>
+      <div class="row-item row-clickable" onclick="openDayMembers('{{ p.date }}')">
+        <span>
+          <strong class="date-link">{{ p.date_label }}</strong> : <strong>{{ p.shift }}</strong>
+          <span class="member-chip">👥 {{ p.member_count }}名</span>
+        </span>
+        <span style="color:#FFA726; font-weight:bold;">{{ p.time or '時間指定なし' }} ›</span>
       </div>
       {% endfor %}
     </div>
 
-    <!-- タブ3: 勤務実績（いつ何時間入ったか） -->
+    <!-- タブ3: 勤務実績 -->
     <div id="pane-actual" class="tab-pane {% if active_tab == 'pane-actual' %}active{% endif %}">
       <form method="GET" action="/staff" style="display:flex; gap:6px; margin-bottom:12px;">
         <input type="hidden" name="tab" value="pane-actual">
@@ -1611,9 +1654,9 @@ STAFF_TEMPLATE = """
         <p style="font-size:12px; color:#777; text-align:center; padding:12px 0;">この月の勤務記録はまだありません</p>
       {% else %}
         {% for rec in my_actual_records %}
-        <div class="row-item">
+        <div class="row-item row-clickable" onclick="openDayMembers('{{ rec.date }}')">
           <div>
-            <div style="font-weight:bold;">{{ rec.date_label }} <small style="color:#aaa; font-weight:normal;">[{{ rec.status }}]</small></div>
+            <div style="font-weight:bold;"><span class="date-link">{{ rec.date_label }}</span> <small style="color:#aaa; font-weight:normal;">[{{ rec.status }}]</small></div>
             <div style="font-size:12px; color:#FFA726; margin-top:2px;">🕒 {{ rec.time_disp }}</div>
           </div>
           <span class="hours-badge">{{ rec.hours }} 時間</span>
@@ -1621,9 +1664,9 @@ STAFF_TEMPLATE = """
         {% endfor %}
 
         {% for plog in my_pending_logs %}
-        <div class="row-item" style="border-left: 3px solid #e67e22;">
+        <div class="row-item row-clickable" style="border-left: 3px solid #e67e22;" onclick="openDayMembers('{{ plog.date }}')">
           <div>
-            <div style="font-weight:bold;">{{ plog.date_label }} <span class="pending-badge">打刻確認中</span></div>
+            <div style="font-weight:bold;"><span class="date-link">{{ plog.date_label }}</span> <span class="pending-badge">打刻確認中</span></div>
             <div style="font-size:12px; color:#ccc; margin-top:2px;">🕒 {{ plog.time_disp }}</div>
           </div>
           <span style="font-size:12px; color:#ffb74d; font-weight:bold;">{{ plog.hours_disp }}</span>
@@ -1632,7 +1675,136 @@ STAFF_TEMPLATE = """
       {% endif %}
     </div>
   </div>
+
+  <!-- 日別出勤メンバー表示モーダル -->
+  <div id="dayMembersModal" class="dm-overlay" onclick="if(event.target===this) closeDayMembers()">
+    <div class="dm-modal">
+      <div class="dm-header">
+        <div>
+          <div id="dmTitle" style="font-size:16px; font-weight:bold; color:#D4AF37;">📅 --/-- (--) の出勤</div>
+          <div id="dmSubTitle" style="font-size:11px; color:#aaa; margin-top:2px;">{{ shop_name }}</div>
+        </div>
+        <button type="button" onclick="closeDayMembers()" style="width:auto; margin:0; padding:5px 10px; background:#333; color:#fff; font-size:12px;">✕ 閉じる</button>
+      </div>
+      <div class="dm-nav">
+        <button type="button" onclick="shiftModalDate(-1)">◀ 前日</button>
+        <button type="button" onclick="openDayMembers('{{ biz_today }}')" style="color:#90caf9;">今日へ</button>
+        <button type="button" onclick="shiftModalDate(1)">翌日 ▶</button>
+      </div>
+      <div id="dmList" class="dm-list"></div>
+    </div>
+  </div>
+
   <script>
+    const currentStaffName = {{ staff_name|tojson }};
+    const dailyMembersMap = {{ daily_members_json|safe }};
+    const dateLabelsMap = {{ date_labels_json|safe }};
+    const myWishDatesSet = new Set({{ my_wishes|map(attribute='date')|list|tojson }});
+    const myPubDatesSet = new Set({{ my_published|map(attribute='date')|list|tojson }});
+    let activeModalDate = {{ biz_today|tojson }};
+
+    function formatDateLabelFallback(dateStr) {
+      if (dateLabelsMap[dateStr]) return dateLabelsMap[dateStr];
+      const parts = dateStr.split('-').map(Number);
+      if (parts.length !== 3) return dateStr;
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      const wd = ['日', '月', '火', '水', '木', '金', '土'][dt.getDay()];
+      return `${parts[1]}/${parts[2]} (${wd})`;
+    }
+
+    function onWishDateChange() {
+      const dateStr = document.getElementById('w_date').value;
+      const box = document.getElementById('w_date_status_box');
+      if (!box) return;
+      if (!dateStr) {
+        box.style.display = 'none';
+        return;
+      }
+      const label = formatDateLabelFallback(dateStr);
+      const members = dailyMembersMap[dateStr] || [];
+      let kCnt = 0, fCnt = 0, yCnt = 0;
+      members.forEach(m => {
+        const s = m.shift || '';
+        if (s.startsWith('K')) kCnt++;
+        else if (s.startsWith('F')) fCnt++;
+        else if (s.startsWith('Y')) yCnt++;
+      });
+
+      const posBreakdown = members.length > 0
+        ? `<span style="color:#aaa; font-size:11px; margin-left:6px;">(K:${kCnt} / F:${fCnt} / Y:${yCnt})</span>`
+        : '';
+
+      let selfNote = '';
+      if (myPubDatesSet.has(dateStr)) {
+        selfNote = '<div style="font-size:11px; color:#81c784; margin-top:4px;">✅ あなたはこの日の確定シフトに入っています</div>';
+      } else if (myWishDatesSet.has(dateStr)) {
+        selfNote = '<div style="font-size:11px; color:#ffb74d; margin-top:4px;">📝 あなたはこの日の希望を提出済みです（再提出で上書き）</div>';
+      }
+
+      box.style.display = 'block';
+      box.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <span style="font-size:12px; color:#ccc;">📅 ${label} の確定出勤：</span>
+            <strong style="font-size:14px; color:${members.length > 0 ? '#64b5f6' : '#aaa'};">${members.length}名</strong>
+            ${posBreakdown}
+          </div>
+          <button type="button" onclick="openDayMembers('${dateStr}')" style="width:auto; margin:0; padding:4px 9px; font-size:11px; background:#262626; color:#D4AF37; border:1px solid #D4AF37; border-radius:4px;">
+            👥 メンバー確認 ›
+          </button>
+        </div>
+        ${selfNote}
+      `;
+    }
+
+    function openDayMembers(dateStr) {
+      if (!dateStr) return;
+      activeModalDate = dateStr;
+      const label = formatDateLabelFallback(dateStr);
+      const members = dailyMembersMap[dateStr] || [];
+      document.getElementById('dmTitle').innerText = `📅 ${label} の出勤（${members.length}名）`;
+      const listEl = document.getElementById('dmList');
+      listEl.innerHTML = '';
+
+      if (members.length === 0) {
+        listEl.innerHTML = '<div style="text-align:center; color:#888; font-size:13px; padding:24px 8px;">この日の公開済み出勤メンバーはまだいません</div>';
+      } else {
+        members.forEach(m => {
+          const isMe = (m.name === currentStaffName);
+          const posShort = m.shift ? m.shift.split(' ')[0] : '';
+          let posClass = 'pos-other';
+          if (posShort === 'K') posClass = 'pos-K';
+          else if (posShort === 'F') posClass = 'pos-F';
+          else if (posShort === 'Y') posClass = 'pos-Y';
+
+          const item = document.createElement('div');
+          item.className = 'dm-member' + (isMe ? ' is-me' : '');
+          item.innerHTML = `
+            <div>
+              <strong>${m.name}</strong>
+              ${isMe ? '<span style="font-size:10px; color:#D4AF37; margin-left:4px;">(あなた)</span>' : ''}
+              ${posShort ? `<span class="pos-tag ${posClass}">${m.shift}</span>` : ''}
+            </div>
+            <div style="color:#FFA726; font-weight:bold; font-size:12px;">${m.time}</div>
+          `;
+          listEl.appendChild(item);
+        });
+      }
+      document.getElementById('dayMembersModal').style.display = 'flex';
+    }
+
+    function shiftModalDate(deltaDays) {
+      const parts = activeModalDate.split('-').map(Number);
+      if (parts.length !== 3) return;
+      const dt = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
+      const nextStr = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      openDayMembers(nextStr);
+    }
+
+    function closeDayMembers() {
+      document.getElementById('dayMembersModal').style.display = 'none';
+    }
+
     function showTab(id, btn) {
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -1816,6 +1988,8 @@ def staff_portal():
         return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=None, login_error=request.args.get('error'))
 
     now_jst = get_now_jst()
+    biz_today = get_business_date(now_jst)
+    today_label = format_date_with_weekday(biz_today)
     year = int(request.args.get('year', now_jst.year))
     month = int(request.args.get('month', now_jst.month))
     active_tab = request.args.get('tab', 'pane-wish')
@@ -1826,16 +2000,41 @@ def staff_portal():
     sid = sinfo.get('shop_id', 'shop1')
     shop_name = next((s['name'] for s in shops if s['id'] == sid), '店舗')
 
+    # 同店舗の公開済みシフトを日付ごとに集計
+    code_order = {name: str(info.get('staff_code', '9999')) for name, info in staffs_db.items()}
+    daily_members = {}
+    date_labels = {biz_today: today_label}
+    for p in published_shifts_data:
+        if p.get('shop_id', 'shop1') != sid or p.get('shift') in ('-', '希望休', ''):
+            continue
+        dt_str = p.get('date', '')
+        if not dt_str:
+            continue
+        date_labels[dt_str] = format_date_with_weekday(dt_str)
+        daily_members.setdefault(dt_str, []).append({
+            'name': p.get('staff_name', ''),
+            'shift': p.get('shift', ''),
+            'time': p.get('time', '') or '時間指定なし',
+            'code': code_order.get(p.get('staff_name', ''), '9999')
+        })
+
+    for dt_str in daily_members:
+        daily_members[dt_str].sort(key=lambda x: (x['code'], x['name']))
+
     my_wishes = []
     for w in sorted([w for w in wishes_data if w.get('staff_name') == sname and w.get('shop_id', 'shop1') == sid], key=lambda x: x.get('date', '')):
         wc = dict(w)
-        wc['date_label'] = format_date_with_weekday(w.get('date', ''))
+        dt_str = w.get('date', '')
+        wc['date_label'] = format_date_with_weekday(dt_str)
+        wc['member_count'] = len(daily_members.get(dt_str, []))
         my_wishes.append(wc)
 
     my_pub = []
     for p in sorted([p for p in published_shifts_data if p.get('staff_name') == sname and p.get('shop_id', 'shop1') == sid and p.get('shift') not in ('-', '希望休')], key=lambda x: x.get('date', '')):
         pc = dict(p)
-        pc['date_label'] = format_date_with_weekday(p.get('date', ''))
+        dt_str = p.get('date', '')
+        pc['date_label'] = format_date_with_weekday(dt_str)
+        pc['member_count'] = len(daily_members.get(dt_str, []))
         my_pub.append(pc)
 
     month_prefix = f"{year}-{month:02d}"
@@ -1884,6 +2083,7 @@ def staff_portal():
             hours_disp = "勤務中"
             time_disp = f"{t.get('clock_in', '')} 〜 勤務中"
         my_pending_logs.append({
+            'date': dt_str,
             'date_label': format_date_with_weekday(dt_str),
             'time_disp': time_disp,
             'hours_disp': hours_disp
@@ -1898,6 +2098,10 @@ def staff_portal():
         STAFF_TEMPLATE,
         clock_picker_partial=CLOCK_PICKER_PARTIAL,
         staff_name=sname, shop_name=shop_name, deadlines=deadline_settings,
+        biz_today=biz_today, today_label=today_label,
+        today_member_count=len(daily_members.get(biz_today, [])),
+        daily_members_json=json.dumps(daily_members, ensure_ascii=False),
+        date_labels_json=json.dumps(date_labels, ensure_ascii=False),
         current_year=year, current_month=month, active_tab=active_tab,
         my_wishes=my_wishes, my_published=my_pub,
         my_actual_records=my_actual_records, my_pending_logs=my_pending_logs,
