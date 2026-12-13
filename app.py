@@ -23,6 +23,17 @@ def get_business_date(dt):
         return (dt - timedelta(days=1)).strftime('%Y-%m-%d')
     return dt.strftime('%Y-%m-%d')
 
+def normalize_pos(pos_str):
+    """'K (キッチン)' などの旧表記も 'K' / 'F' / 'Y' に正規化"""
+    s = str(pos_str or '').strip()
+    if s.startswith('K'):
+        return 'K'
+    if s.startswith('F'):
+        return 'F'
+    if s.startswith('Y'):
+        return 'Y'
+    return ''
+
 def round_time_30min(time_str, mode='in'):
     """30分単位丸め（in: 切り上げ / out: 切り捨て）"""
     if not time_str or ':' not in time_str:
@@ -114,9 +125,9 @@ default_data = {
     'shops': DEFAULT_SHOPS,
     'staffs_db': {},
     'required_settings': {
-        d: {'K (キッチン)': 3 if d in ['金', '土', '日'] else 2,
-            'F (フロント)': 3 if d in ['金', '土', '日'] else 2,
-            'Y (やきば)': 2 if d in ['金', '土', '日'] else 1}
+        d: {'K': 3 if d in ['金', '土', '日'] else 2,
+            'F': 3 if d in ['金', '土', '日'] else 2,
+            'Y': 2 if d in ['金', '土', '日'] else 1}
         for d in ['月', '火', '水', '木', '金', '土', '日']
     },
     'deadline_settings': {'deadline_first': '2026-11-15 23:59', 'deadline_second': '2026-11-30 23:59'},
@@ -129,6 +140,17 @@ default_data = {
 }
 
 load_lock = threading.Lock()
+
+def normalize_req_settings(raw_req):
+    res = {}
+    for d in ['月', '火', '水', '木', '金', '土', '日']:
+        day_obj = raw_req.get(d, {})
+        res[d] = {
+            'K': int(day_obj.get('K', day_obj.get('K (キッチン)', 2))),
+            'F': int(day_obj.get('F', day_obj.get('F (フロント)', 2))),
+            'Y': int(day_obj.get('Y', day_obj.get('Y (やきば)', 1)))
+        }
+    return res
 
 def load_data():
     if sheet:
@@ -171,7 +193,7 @@ def load_data():
                     loaded_staffs[name] = {
                         'password': raw_pass,
                         'hourly_wage': wage,
-                        'default_position': str(rc.get('position', '')),
+                        'default_position': normalize_pos(rc.get('position', '')),
                         'shop_id': str(rc.get('shop_id', 'shop1')).strip(),
                         'staff_code': code
                     }
@@ -188,7 +210,7 @@ def load_data():
                     if 'deadline_second' in sd: dl_settings['deadline_second'] = sd['deadline_second']
                     if 'admin_password' in sd: adm_creds['password'] = sd['admin_password']
                     if 'clock_pin' in sd: adm_creds['clock_pin'] = sd['clock_pin']
-                    if 'required_settings' in sd: req_settings = json.loads(sd['required_settings'])
+                    if 'required_settings' in sd: req_settings = normalize_req_settings(json.loads(sd['required_settings']))
 
                 for lst in [wishes_data, shifts_data, published_shifts_data, actual_shifts_data, timeclock_logs]:
                     for d in lst:
@@ -217,8 +239,11 @@ def load_data():
                 data = json.load(f)
                 sdb = data.get('staffs_db', {})
                 for info in sdb.values():
+                    info['default_position'] = normalize_pos(info.get('default_position', ''))
                     if not info.get('staff_code'):
                         info['staff_code'] = get_next_staff_code(sdb)
+                if 'required_settings' in data:
+                    data['required_settings'] = normalize_req_settings(data['required_settings'])
                 return data
         except:
             pass
@@ -236,7 +261,7 @@ def build_sheet_rows(title, data_copy):
 
     if title == "Staff":
         return [['name', 'password', 'wage', 'position', 'shop_id', 'staff_code']] + [
-            [name, info['password'], info['hourly_wage'], info['default_position'], info.get('shop_id', 'shop1'), info.get('staff_code', '')]
+            [name, info['password'], info['hourly_wage'], normalize_pos(info['default_position']), info.get('shop_id', 'shop1'), info.get('staff_code', '')]
             for name, info in data_copy['staffs_db'].items()
         ]
     elif title == "Settings":
@@ -406,8 +431,8 @@ CLOCK_PICKER_PARTIAL = """
   <div class="tp-modal">
     <div id="tpTitle" style="font-size:12px; color:#aaa; margin-bottom:6px;">🕒 時間を選択</div>
     <div id="tpRangeTabs" class="tp-mode-tabs" style="display:none;">
-      <button type="button" id="tpTabStart" class="tp-mode-tab active" onclick="window.clockPicker.switchTarget('start')">開始時間</button>
-      <button type="button" id="tpTabEnd" class="tp-mode-tab" onclick="window.clockPicker.switchTarget('end')">終了時間</button>
+      <button type="button" id="tpTabStart" class="tp-mode-tab active" onclick="window.clockPicker.switchTarget('start')">入り時間</button>
+      <button type="button" id="tpTabEnd" class="tp-mode-tab" onclick="window.clockPicker.switchTarget('end')">上がり時間</button>
     </div>
     <div class="tp-display">
       <span id="tpHourDisp" class="active-part" onclick="window.clockPicker.setStep('hour')">17</span>:<span id="tpMinDisp" onclick="window.clockPicker.setStep('min')">00</span>
@@ -516,8 +541,14 @@ window.clockPicker = {
     const inp = document.getElementById(id), btn = document.getElementById('disp_' + id);
     if (inp) inp.value = valStr;
     if (btn) {
-      if (valStr) { btn.innerText = valStr; btn.classList.add('has-val'); }
-      else { btn.innerText = (target === 'start') ? '開始' : '終了'; btn.classList.remove('has-val'); }
+      if (valStr) {
+        btn.innerText = valStr;
+        btn.classList.add('has-val');
+      } else {
+        const emptyLabel = btn.getAttribute('data-empty') || ((target === 'start') ? '開始' : '終了');
+        btn.innerText = emptyLabel;
+        btn.classList.remove('has-val');
+      }
     }
     if (triggerCb && this.onDoneCallback) this.onDoneCallback();
   },
@@ -595,6 +626,8 @@ HTML_TEMPLATE = """
     .today-kpi { background: #262626; border: 1px solid #333; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; display: inline-block; min-width: 200px; }
     .today-kpi-label { font-size: 11px; color: #aaa; margin-bottom: 4px; }
     .today-kpi-val { font-size: 22px; font-weight: bold; color: #FFA726; }
+    .cell-working { background: rgba(76, 175, 80, 0.08) !important; }
+    .cell-off { background: rgba(244, 67, 54, 0.08) !important; }
   </style>
 </head>
 <body>
@@ -682,8 +715,8 @@ HTML_TEMPLATE = """
                 <input type="text" id="new_staff_code" placeholder="番号(自動)" style="width: 65px;">
                 <input type="text" id="new_staff_name" placeholder="スタッフ名" required style="flex: 1; min-width: 80px;">
                 <input type="number" id="new_staff_wage" placeholder="時給" value="1100" min="0" required style="width: 55px;">
-                <select id="new_staff_pos" style="width: 85px;">
-                  <option value="">基本なし</option><option value="K (キッチン)">キッチン</option><option value="F (フロント)">フロント</option><option value="Y (やきば)">やきば</option>
+                <select id="new_staff_pos" style="width: 65px;">
+                  <option value="">なし</option><option value="K">K</option><option value="F">F</option><option value="Y">Y</option>
                 </select>
                 <button type="submit" class="btn-green" style="padding: 5px 8px;">追加</button>
               </form>
@@ -691,7 +724,7 @@ HTML_TEMPLATE = """
                 {% for staff, info in staffs.items() %}
                 <div class="staff-chip">
                   <button type="button" class="staff-name-btn" onclick="window.customActions.openPassModal('{{ staff }}', {{ info.hourly_wage }}, '{{ info.default_position }}', '{{ info.staff_code }}')">
-                    <span style="color:#64b5f6; font-size:10px;">No.{{ info.staff_code }}</span> {{ staff }} <span style="font-size: 9px; color: #D4AF37;">[{{ info.default_position.split(' ')[0] if info.default_position else '無' }}]</span>
+                    <span style="color:#64b5f6; font-size:10px;">No.{{ info.staff_code }}</span> {{ staff }} <span style="font-size: 10px; color: #D4AF37;">[{{ info.default_position or '-' }}]</span>
                   </button>
                   <button onclick="window.customActions.deleteStaff('{{ staff }}')" class="btn-danger" style="padding: 1px 4px; font-size: 9px;">削除</button>
                 </div>
@@ -734,7 +767,7 @@ HTML_TEMPLATE = """
               <input type="text" id="modalNewCode" style="width: 100%; margin-bottom: 6px;">
               <label style="font-size: 11px; display: block;">基本ポジション:</label>
               <select id="modalNewPos" style="width: 100%; margin-bottom: 6px;">
-                <option value="">設定なし</option><option value="K (キッチン)">キッチン</option><option value="F (フロント)">フロント</option><option value="Y (やきば)">やきば</option>
+                <option value="">なし</option><option value="K">K</option><option value="F">F</option><option value="Y">Y</option>
               </select>
               <label style="font-size: 11px; display: block;">時給 (円):</label>
               <input type="number" id="modalNewWage" style="width: 100%; margin-bottom: 6px;" min="0">
@@ -793,9 +826,8 @@ HTML_TEMPLATE = """
               <tbody>
                 {% for staff, s_info in staffs.items() %}
                 <tr>
-                  <td><small style="color:#64b5f6;">No.{{ s_info.staff_code }}</small> {{ staff }}<br><small style="color: #888;">({{ s_info.default_position.split(' ')[0] if s_info.default_position else '無' }})</small></td>
+                  <td><small style="color:#64b5f6;">No.{{ s_info.staff_code }}</small> {{ staff }}<br><small style="color: #D4AF37; font-weight: bold;">[{{ s_info.default_position or '-' }}]</small></td>
                   {% for day_info in days_list %}
-                  <td>
                     {% set current_shift = namespace(val='-', start='', end='') %}
                     {% for s in shifts %}
                       {% if s.staff_name == staff and s.date == day_info.full_date %}
@@ -807,23 +839,23 @@ HTML_TEMPLATE = """
                         {% endif %}
                       {% endif %}
                     {% endfor %}
-                    <select class="shift-pos-select" data-date="{{ day_info.full_date }}" id="shift_{{ staff }}_{{ day_info.full_date }}" onchange="window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}')" style="padding: 3px; font-size: 11px;">
-                      <option value="-" {% if current_shift.val == '-' %}selected{% endif %}>-</option>
-                      <option value="K (キッチン)" {% if current_shift.val == 'K (キッチン)' %}selected{% endif %}>K</option>
-                      <option value="F (フロント)" {% if current_shift.val == 'F (フロント)' %}selected{% endif %}>F</option>
-                      <option value="Y (やきば)" {% if current_shift.val == 'Y (やきば)' %}selected{% endif %}>Y</option>
-                      <option value="希望休" {% if current_shift.val == '希望休' %}selected{% endif %}>休</option>
+                    {% set is_off = (current_shift.val == '希望休') %}
+                    {% set is_working = (not is_off) and (current_shift.start != '' or current_shift.end != '' or current_shift.val not in ('-', '')) %}
+                  <td id="cell_{{ staff }}_{{ day_info.full_date }}" class="{% if is_off %}cell-off{% elif is_working %}cell-working{% endif %}">
+                    <select class="shift-status-select" data-staff="{{ staff }}" data-date="{{ day_info.full_date }}" data-default-pos="{{ s_info.default_position }}" id="shift_{{ staff }}_{{ day_info.full_date }}" onchange="window.customActions.onStatusChange('{{ staff }}', '{{ day_info.full_date }}')" style="padding: 2px 4px; font-size: 11px; {% if is_off %}color: #ff5252; font-weight: bold;{% endif %}">
+                      <option value="-" {% if not is_off %}selected{% endif %}>-</option>
+                      <option value="希望休" {% if is_off %}selected{% endif %}>休</option>
                     </select>
                     <div style="margin-top: 3px; display: flex; gap: 2px; justify-content: center; align-items: center;">
-                      <input type="hidden" id="start_{{ staff }}_{{ day_info.full_date }}" value="{{ current_shift.start }}">
-                      <input type="hidden" id="end_{{ staff }}_{{ day_info.full_date }}" value="{{ current_shift.end }}">
-                      <span id="disp_start_{{ staff }}_{{ day_info.full_date }}" class="tp-trigger tp-cell-btn {% if current_shift.start %}has-val{% endif %}"
-                            onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'start', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}'))">
-                        {{ current_shift.start or '開始' }}
+                      <input type="hidden" id="start_{{ staff }}_{{ day_info.full_date }}" value="{{ '' if is_off else current_shift.start }}">
+                      <input type="hidden" id="end_{{ staff }}_{{ day_info.full_date }}" value="{{ '' if is_off else current_shift.end }}">
+                      <span id="disp_start_{{ staff }}_{{ day_info.full_date }}" data-empty="入り" class="tp-trigger tp-cell-btn {% if not is_off and current_shift.start %}has-val{% endif %}"
+                            onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'start', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.onTimeChange('{{ staff }}', '{{ day_info.full_date }}'))">
+                        {{ ('' if is_off else current_shift.start) or '入り' }}
                       </span>
-                      <span id="disp_end_{{ staff }}_{{ day_info.full_date }}" class="tp-trigger tp-cell-btn {% if current_shift.end %}has-val{% endif %}"
-                            onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'end', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.triggerUpdate('{{ staff }}', '{{ day_info.full_date }}'))">
-                        {{ current_shift.end or '終了' }}
+                      <span id="disp_end_{{ staff }}_{{ day_info.full_date }}" data-empty="上がり" class="tp-trigger tp-cell-btn {% if not is_off and current_shift.end %}has-val{% endif %}"
+                            onclick="window.clockPicker.openRange('start_{{ staff }}_{{ day_info.full_date }}', 'end_{{ staff }}_{{ day_info.full_date }}', 'end', '🕒 {{ staff }} ({{ day_info.date_str }})', () => window.customActions.onTimeChange('{{ staff }}', '{{ day_info.full_date }}'))">
+                        {{ ('' if is_off else current_shift.end) or '上がり' }}
                       </span>
                     </div>
                   </td>
@@ -834,19 +866,28 @@ HTML_TEMPLATE = """
                 <tr style="background: #262626; border-top: 2px solid #D4AF37;">
                   <td style="font-weight: bold; font-size: 11px;">現在の人員<br><small style="color: #888;">(過不足)</small></td>
                   {% for day_info in days_list %}
-                  {% set req = requirements.get(day_info.weekday, {'K (キッチン)':0, 'F (フロント)':0, 'Y (やきば)':0}) %}
+                  {% set req = requirements.get(day_info.weekday, {'K':0, 'F':0, 'Y':0}) %}
                   {% set count = namespace(k=0, f=0, y=0) %}
-                  {% for s in shifts %}
-                    {% if s.date == day_info.full_date and s.shift != '-' and s.shift != '希望休' %}
-                      {% if 'K' in s.shift %}{% set count.k = count.k + 1 %}{% endif %}
-                      {% if 'F' in s.shift %}{% set count.f = count.f + 1 %}{% endif %}
-                      {% if 'Y' in s.shift %}{% set count.y = count.y + 1 %}{% endif %}
+                  {% for staff, s_info in staffs.items() %}
+                    {% set ns_work = namespace(active=false) %}
+                    {% for s in shifts %}
+                      {% if s.staff_name == staff and s.date == day_info.full_date %}
+                        {% set s_has_time = ('-' in s.time and (s.time.split('-')[0] != '' or (s.time.split('-')|length > 1 and s.time.split('-')[1] != ''))) %}
+                        {% if s.shift != '希望休' and (s_has_time or s.shift not in ('-', '')) %}
+                          {% set ns_work.active = true %}
+                        {% endif %}
+                      {% endif %}
+                    {% endfor %}
+                    {% if ns_work.active %}
+                      {% if s_info.default_position == 'K' %}{% set count.k = count.k + 1 %}{% endif %}
+                      {% if s_info.default_position == 'F' %}{% set count.f = count.f + 1 %}{% endif %}
+                      {% if s_info.default_position == 'Y' %}{% set count.y = count.y + 1 %}{% endif %}
                     {% endif %}
                   {% endfor %}
-                  <td class="count-cell" data-date="{{ day_info.full_date }}" data-req-k="{{ req['K (キッチン)'] }}" data-req-f="{{ req['F (フロント)'] }}" data-req-y="{{ req['Y (やきば)'] }}" style="font-size: 10px; line-height: 1.4; font-weight: bold; background: #262626;">
-                    <div class="cnt-k" style="color: {% if count.k < req['K (キッチン)'] %}#ff5252{% else %}#4caf50{% endif %};">K: {{ count.k }} / {{ req['K (キッチン)'] }}</div>
-                    <div class="cnt-f" style="color: {% if count.f < req['F (フロント)'] %}#ff5252{% else %}#4caf50{% endif %};">F: {{ count.f }} / {{ req['F (フロント)'] }}</div>
-                    <div class="cnt-y" style="color: {% if count.y < req['Y (やきば)'] %}#ff5252{% else %}#4caf50{% endif %};">Y: {{ count.y }} / {{ req['Y (やきば)'] }}</div>
+                  <td class="count-cell" data-date="{{ day_info.full_date }}" data-req-k="{{ req['K'] }}" data-req-f="{{ req['F'] }}" data-req-y="{{ req['Y'] }}" style="font-size: 10px; line-height: 1.4; font-weight: bold; background: #262626;">
+                    <div class="cnt-k" style="color: {% if count.k < req['K'] %}#ff5252{% else %}#4caf50{% endif %};">K: {{ count.k }} / {{ req['K'] }}</div>
+                    <div class="cnt-f" style="color: {% if count.f < req['F'] %}#ff5252{% else %}#4caf50{% endif %};">F: {{ count.f }} / {{ req['F'] }}</div>
+                    <div class="cnt-y" style="color: {% if count.y < req['Y'] %}#ff5252{% else %}#4caf50{% endif %};">Y: {{ count.y }} / {{ req['Y'] }}</div>
                   </td>
                   {% endfor %}
                 </tr>
@@ -988,7 +1029,7 @@ HTML_TEMPLATE = """
                   <tr>
                     <td style="color:#64b5f6; font-weight:bold;">{{ info.staff_code }}</td>
                     <td><strong>{{ staff }}</strong></td>
-                    <td>{{ info.default_position.split(' ')[0] if info.default_position else '無' }}</td>
+                    <td><strong>{{ info.default_position or '-' }}</strong></td>
                     <td>{{ info.hourly_wage }} 円</td>
                     <td>{{ summary.days }} 日</td>
                     <td>{{ summary.hours }} 時間</td>
@@ -1053,9 +1094,34 @@ HTML_TEMPLATE = """
       }
       function recalculateCountsForDate(date) {
         let k = 0, f = 0, y = 0;
-        document.querySelectorAll(`.shift-pos-select[data-date="${date}"]`).forEach(sel => {
-          const val = sel.value;
-          if (val.includes('K')) k++; else if (val.includes('F')) f++; else if (val.includes('Y')) y++;
+        document.querySelectorAll(`.shift-status-select[data-date="${date}"]`).forEach(sel => {
+          const staff = sel.getAttribute('data-staff');
+          const cell = document.getElementById(`cell_${staff}_${date}`);
+          const stVal = document.getElementById(`start_${staff}_${date}`).value;
+          const enVal = document.getElementById(`end_${staff}_${date}`).value;
+          const isOff = (sel.value === '希望休');
+          const isWorking = !isOff && (stVal !== '' || enVal !== '');
+
+          if (isOff) {
+            sel.style.color = '#ff5252';
+            sel.style.fontWeight = 'bold';
+            if (cell) { cell.classList.remove('cell-working'); cell.classList.add('cell-off'); }
+          } else {
+            sel.style.color = '#E0E0E0';
+            sel.style.fontWeight = 'normal';
+            if (cell) {
+              cell.classList.remove('cell-off');
+              if (isWorking) cell.classList.add('cell-working');
+              else cell.classList.remove('cell-working');
+            }
+          }
+
+          if (isWorking) {
+            const dpos = sel.getAttribute('data-default-pos') || '';
+            if (dpos === 'K') k++;
+            else if (dpos === 'F') f++;
+            else if (dpos === 'Y') y++;
+          }
         });
         document.querySelectorAll(`.count-cell[data-date="${date}"]`).forEach(cell => {
           const reqK = parseInt(cell.getAttribute('data-req-k') || '0', 10);
@@ -1179,15 +1245,53 @@ HTML_TEMPLATE = """
           fetch('/api/update_requirement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ day: document.getElementById('req_day').value, req_k: document.getElementById('req_k').value, req_f: document.getElementById('req_f').value, req_y: document.getElementById('req_y').value }) })
           .then(res => res.json()).then(data => { alert(data.message); if(data.success) reloadKeepingScroll(); }).catch(() => alert("通信エラー"));
         },
+        onTimeChange: function(staff_name, date) {
+          const stVal = document.getElementById(`start_${staff_name}_${date}`).value;
+          const enVal = document.getElementById(`end_${staff_name}_${date}`).value;
+          const sel = document.getElementById(`shift_${staff_name}_${date}`);
+          if ((stVal || enVal) && sel && sel.value === '希望休') {
+            sel.value = '-';
+          }
+          this.triggerUpdate(staff_name, date);
+        },
+        onStatusChange: function(staff_name, date) {
+          const sel = document.getElementById(`shift_${staff_name}_${date}`);
+          if (sel && sel.value === '希望休') {
+            const stInp = document.getElementById(`start_${staff_name}_${date}`);
+            const enInp = document.getElementById(`end_${staff_name}_${date}`);
+            const stBtn = document.getElementById(`disp_start_${staff_name}_${date}`);
+            const enBtn = document.getElementById(`disp_end_${staff_name}_${date}`);
+            if (stInp) stInp.value = '';
+            if (enInp) enInp.value = '';
+            if (stBtn) { stBtn.innerText = '入り'; stBtn.classList.remove('has-val'); }
+            if (enBtn) { enBtn.innerText = '上がり'; enBtn.classList.remove('has-val'); }
+          }
+          this.triggerUpdate(staff_name, date);
+        },
         triggerUpdate: function(staff_name, date) {
           recalculateCountsForDate(date);
           secondsLeft = REFRESH_INTERVAL;
           const statusEl = document.getElementById('saveStatus');
           if (statusEl) { statusEl.innerText = '⚡ 送信中...'; statusEl.style.color = '#FFA726'; }
+          const selVal = document.getElementById(`shift_${staff_name}_${date}`).value;
           const start = document.getElementById(`start_${staff_name}_${date}`).value;
           const end = document.getElementById(`end_${staff_name}_${date}`).value;
-          fetch('/api/update_shift', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: this.currentShopId, staff_name, date, shift: document.getElementById(`shift_${staff_name}_${date}`).value, time: (start || end) ? `${start}-${end}` : '' }) })
-          .then(r => r.json()).then(d => { if (statusEl && d.saved_at) { statusEl.innerText = `☁️ 保存済 (${d.saved_at})`; statusEl.style.color = '#4caf50'; } });
+          let effectiveShift = '-';
+          if (selVal === '希望休') {
+            effectiveShift = '希望休';
+          } else if (start || end) {
+            effectiveShift = '出勤';
+          }
+          fetch('/api/update_shift', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              shop_id: this.currentShopId,
+              staff_name,
+              date,
+              shift: effectiveShift,
+              time: (selVal !== '希望休' && (start || end)) ? `${start}-${end}` : ''
+            })
+          }).then(r => r.json()).then(d => { if (statusEl && d.saved_at) { statusEl.innerText = `☁️ 保存済 (${d.saved_at})`; statusEl.style.color = '#4caf50'; } });
         },
         applyOneWish: function(staff_name, date, shift, time) {
           if(confirm('希望を反映しますか？')) {
@@ -1577,10 +1681,10 @@ STAFF_TEMPLATE = """
           <input type="hidden" id="w_start" value="">
           <input type="hidden" id="w_end" value="">
           <span id="disp_w_start" class="tp-trigger tp-form-btn" onclick="window.clockPicker.openRange('w_start', 'w_end', 'start', '🕒 希望時間を選択')">
-            <span>開始時間</span><span>🕒</span>
+            <span>入り時間</span><span>🕒</span>
           </span>
           <span id="disp_w_end" class="tp-trigger tp-form-btn" onclick="window.clockPicker.openRange('w_start', 'w_end', 'end', '🕒 希望時間を選択')">
-            <span>終了時間</span><span>🕒</span>
+            <span>上がり時間</span><span>🕒</span>
           </span>
         </div>
         <button type="submit">希望を提出する</button>
@@ -1616,7 +1720,7 @@ STAFF_TEMPLATE = """
       {% for p in my_published %}
       <div class="row-item row-clickable" onclick="openDayMembers('{{ p.date }}')">
         <span>
-          <strong class="date-link">{{ p.date_label }}</strong> : <strong>{{ p.shift }}</strong>
+          <strong class="date-link">{{ p.date_label }}</strong> : <strong>{{ p.display_shift }}</strong>
           <span class="member-chip">👥 {{ p.member_count }}名</span>
         </span>
         <span style="color:#FFA726; font-weight:bold;">{{ p.time or '時間指定なし' }} ›</span>
@@ -1725,9 +1829,9 @@ STAFF_TEMPLATE = """
       let kCnt = 0, fCnt = 0, yCnt = 0;
       members.forEach(m => {
         const s = m.shift || '';
-        if (s.startsWith('K')) kCnt++;
-        else if (s.startsWith('F')) fCnt++;
-        else if (s.startsWith('Y')) yCnt++;
+        if (s === 'K') kCnt++;
+        else if (s === 'F') fCnt++;
+        else if (s === 'Y') yCnt++;
       });
 
       const posBreakdown = members.length > 0
@@ -1771,7 +1875,7 @@ STAFF_TEMPLATE = """
       } else {
         members.forEach(m => {
           const isMe = (m.name === currentStaffName);
-          const posShort = m.shift ? m.shift.split(' ')[0] : '';
+          const posShort = m.shift || '';
           let posClass = 'pos-other';
           if (posShort === 'K') posClass = 'pos-K';
           else if (posShort === 'F') posClass = 'pos-F';
@@ -1783,7 +1887,7 @@ STAFF_TEMPLATE = """
             <div>
               <strong>${m.name}</strong>
               ${isMe ? '<span style="font-size:10px; color:#D4AF37; margin-left:4px;">(あなた)</span>' : ''}
-              ${posShort ? `<span class="pos-tag ${posClass}">${m.shift}</span>` : ''}
+              ${posShort ? `<span class="pos-tag ${posClass}">${posShort}</span>` : ''}
             </div>
             <div style="color:#FFA726; font-weight:bold; font-size:12px;">${m.time}</div>
           `;
@@ -1870,74 +1974,88 @@ def index():
         mins = calc_work_minutes(f"{r_in}-{r_out}") if (r_in and r_out) else 0
         wage = shop_staffs.get(tc_copy.get('staff_name'), {}).get('hourly_wage', 1100)
         tc_copy['calc_hours'] = round(mins / 60.0, 2)
-        tc_copy['calc_pay'] = int(round((mins / 60.0) * wage))
+        tc_copy['calc_pay'] = int((mins / 60.0) * wage)
         filtered_tc.append(tc_copy)
 
+    # 本日の人件費サマリー
+    today_actuals = {a['staff_name']: a for a in actual_shifts_data if a.get('shop_id', 'shop1') == current_shop['id'] and a.get('date') == biz_today and a.get('status') != '欠勤'}
+    today_tcs = [t for t in all_shop_tc if t.get('date') == biz_today]
+    today_items = []
+    today_total_pay = 0
+    for s_name, s_info in shop_staffs.items():
+        wage = s_info.get('hourly_wage', 1100)
+        if s_name in today_actuals:
+            mins = calc_work_minutes(today_actuals[s_name].get('time', ''))
+            if mins > 0:
+                pay = int((mins / 60.0) * wage)
+                today_total_pay += pay
+                today_items.append({'name': s_name, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': True})
+        else:
+            for t in today_tcs:
+                if t.get('staff_name') == s_name:
+                    r_in = t.get('rounded_in') or t.get('clock_in')
+                    r_out = t.get('rounded_out') or t.get('clock_out')
+                    if r_in and r_out:
+                        mins = calc_work_minutes(f"{r_in}-{r_out}")
+                        if mins > 0:
+                            pay = int((mins / 60.0) * wage)
+                            today_total_pay += pay
+                            today_items.append({'name': s_name, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': t.get('approved') == '1'})
+
+    # 月間確定給料サマリー
     admin_staff_summaries = {}
     for s_name, s_info in shop_staffs.items():
-        days = 0
-        total_mins = 0
-        for act in actual_shifts_data:
-            if act.get('shop_id', 'shop1') == current_shop['id'] and act.get('staff_name') == s_name and str(act.get('date', '')).startswith(month_prefix) and act.get('status') != '欠勤':
-                days += 1
-                total_mins += calc_work_minutes(act.get('time', ''))
+        wage = s_info.get('hourly_wage', 1100)
+        recs = [a for a in actual_shifts_data if a.get('shop_id', 'shop1') == current_shop['id'] and a.get('staff_name') == s_name and str(a.get('date', '')).startswith(month_prefix) and a.get('status') != '欠勤']
+        total_mins = sum(calc_work_minutes(r.get('time', '')) for r in recs)
         admin_staff_summaries[s_name] = {
-            'days': days,
+            'days': len(recs),
             'hours': round(total_mins / 60.0, 2),
-            'pay': int(round((total_mins / 60.0) * s_info.get('hourly_wage', 1100)))
+            'pay': int((total_mins / 60.0) * wage)
         }
-
-    today_items = []
-    today_total = 0
-    confirmed_names = set()
-    for act in actual_shifts_data:
-        if act.get('shop_id', 'shop1') == current_shop['id'] and act.get('date') == biz_today and act.get('status') != '欠勤':
-            sn = act.get('staff_name')
-            mins = calc_work_minutes(act.get('time', ''))
-            wage = shop_staffs.get(sn, {}).get('hourly_wage', 1100)
-            pay = int(round((mins / 60.0) * wage))
-            today_items.append({'name': sn, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': True})
-            today_total += pay
-            confirmed_names.add(sn)
-    for t in all_shop_tc:
-        if t.get('date') == biz_today and t.get('approved') != '1' and t.get('staff_name') not in confirmed_names:
-            r_in = t.get('rounded_in') or t.get('clock_in')
-            r_out = t.get('rounded_out') or t.get('clock_out')
-            if r_in and r_out:
-                sn = t.get('staff_name')
-                mins = calc_work_minutes(f"{r_in}-{r_out}")
-                wage = shop_staffs.get(sn, {}).get('hourly_wage', 1100)
-                pay = int(round((mins / 60.0) * wage))
-                today_items.append({'name': sn, 'hours': round(mins / 60.0, 2), 'pay': pay, 'is_confirmed': False})
-                today_total += pay
 
     first_half, second_half, month_title = get_month_days(year, month)
     weeks = get_month_weeks(year, month)
-    dl_f = deadline_settings.get('deadline_first', '').replace(' ', 'T')
-    dl_s = deadline_settings.get('deadline_second', '').replace(' ', 'T')
+    dl_f = deadline_settings.get('deadline_first', '').replace(' ', 'T')[:16]
+    dl_s = deadline_settings.get('deadline_second', '').replace(' ', 'T')[:16]
 
     return render_template_string(
         HTML_TEMPLATE,
-        clock_picker_partial=CLOCK_PICKER_PARTIAL,
-        shops=shops, current_shop=current_shop, is_admin=session.get('is_admin', False),
-        login_error=request.args.get('error'), last_saved_str=last_saved_str,
-        current_year=year, current_month=month, selected_week_idx=week_idx, tc_view=tc_view,
-        weeks=weeks, first_half=first_half, second_half=second_half, month_title=month_title,
-        staffs=shop_staffs, wishes=shop_wishes, shifts=shop_shifts,
+        is_admin=session.get('is_admin', False),
+        login_error=request.args.get('login_error', False),
+        shops=shops,
+        current_shop=current_shop,
+        staffs=shop_staffs,
+        wishes=shop_wishes,
+        shifts=shop_shifts,
         requirements=required_settings,
-        deadline_first_val=dl_f, deadline_second_val=dl_s,
-        timeclock_logs=filtered_tc, all_shop_timeclock=all_shop_tc,
+        current_year=year,
+        current_month=month,
+        month_title=month_title,
+        selected_week_idx=week_idx,
+        weeks=weeks,
+        first_half=first_half,
+        second_half=second_half,
+        deadline_first_val=dl_f,
+        deadline_second_val=dl_s,
+        last_saved_str=last_saved_str,
+        today_date_str=biz_today,
+        today_labor_summary={'total_pay': today_total_pay, 'staff_items': today_items},
+        timeclock_logs=filtered_tc,
+        all_shop_timeclock=all_shop_tc,
+        tc_view=tc_view,
         admin_staff_summaries=admin_staff_summaries,
-        today_date_str=biz_today, today_labor_summary={'total_pay': today_total, 'staff_items': today_items}
+        clock_picker_partial=CLOCK_PICKER_PARTIAL
     )
 
 @app.route('/admin_login', methods=['POST'])
 def admin_login():
-    shop_id = request.form.get('shop_id', 'shop1')
-    if request.form.get('password') == admin_credentials.get('password', '1234'):
+    pw = request.form.get('password', '')
+    sid = request.form.get('shop_id', 'shop1')
+    if pw == admin_credentials.get('password', '1234'):
         session['is_admin'] = True
-        return redirect(f'/?shop_id={shop_id}')
-    return redirect(f'/?shop_id={shop_id}&error=1')
+        return redirect(f'/?shop_id={sid}')
+    return redirect(f'/?shop_id={sid}&login_error=1')
 
 @app.route('/logout')
 def logout():
@@ -1946,34 +2064,10 @@ def logout():
 
 @app.route('/clock_mode')
 def clock_mode():
-    shop_id = request.args.get('shop_id', 'shop1')
+    sid = request.args.get('shop_id', 'shop1')
     session.pop('is_admin', None)
     session['clock_unlocked'] = True
-    return redirect(f'/clock?shop_id={shop_id}')
-
-@app.route('/clock')
-def clock_page():
-    current_shop = get_current_shop()
-    biz_today = get_business_date(get_now_jst())
-    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']}
-    code_map = {str(v.get('staff_code')): k for k, v in shop_staffs.items() if v.get('staff_code')}
-    today_logs = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == current_shop['id'] and t.get('date') == biz_today]
-    return render_template_string(
-        CLOCK_TEMPLATE,
-        shops=shops, current_shop=current_shop,
-        clock_unlocked=session.get('clock_unlocked', False),
-        pin_error=request.args.get('error'),
-        staff_code_map_json=json.dumps(code_map, ensure_ascii=False),
-        today_str=biz_today, today_logs=today_logs
-    )
-
-@app.route('/clock_unlock', methods=['POST'])
-def clock_unlock():
-    shop_id = request.form.get('shop_id', 'shop1')
-    if request.form.get('clock_pin') == admin_credentials.get('clock_pin', '0000'):
-        session['clock_unlocked'] = True
-        return redirect(f'/clock?shop_id={shop_id}')
-    return redirect(f'/clock?shop_id={shop_id}&error=1')
+    return redirect(f'/clock?shop_id={sid}')
 
 @app.route('/admin/settings')
 def admin_settings():
@@ -1981,131 +2075,153 @@ def admin_settings():
         return redirect('/')
     return render_template_string(SETTINGS_TEMPLATE, shops=shops, clock_pin=admin_credentials.get('clock_pin', '0000'))
 
+@app.route('/clock')
+def clock_page():
+    current_shop = get_current_shop()
+    biz_today = get_business_date(get_now_jst())
+    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']}
+    code_map = {str(info.get('staff_code', '')).strip(): name for name, info in shop_staffs.items() if info.get('staff_code')}
+    today_logs = [t for t in timeclock_logs if t.get('shop_id', 'shop1') == current_shop['id'] and t.get('date') == biz_today]
+    return render_template_string(
+        CLOCK_TEMPLATE,
+        shops=shops,
+        current_shop=current_shop,
+        clock_unlocked=session.get('clock_unlocked', False) or session.get('is_admin', False),
+        pin_error=request.args.get('pin_error', False),
+        today_str=format_date_with_weekday(biz_today),
+        today_logs=today_logs,
+        staff_code_map_json=json.dumps(code_map, ensure_ascii=False)
+    )
+
+@app.route('/clock_unlock', methods=['POST'])
+def clock_unlock():
+    sid = request.form.get('shop_id', 'shop1')
+    pin = request.form.get('clock_pin', '')
+    if pin == admin_credentials.get('clock_pin', '0000'):
+        session['clock_unlocked'] = True
+        return redirect(f'/clock?shop_id={sid}')
+    return redirect(f'/clock?shop_id={sid}&pin_error=1')
+
 @app.route('/staff')
 def staff_portal():
-    sname = session.get('staff_name')
-    if not sname or sname not in staffs_db:
-        return render_template_string(STAFF_TEMPLATE, clock_picker_partial=CLOCK_PICKER_PARTIAL, staff_name=None, login_error=request.args.get('error'))
+    staff_name = session.get('staff_name')
+    if not staff_name or staff_name not in staffs_db:
+        return render_template_string(STAFF_TEMPLATE, staff_name=None, login_error=request.args.get('login_error', False))
 
+    s_info = staffs_db[staff_name]
+    shop_id = s_info.get('shop_id', 'shop1')
+    shop_name = next((s['name'] for s in shops if s['id'] == shop_id), '店舗')
     now_jst = get_now_jst()
     biz_today = get_business_date(now_jst)
-    today_label = format_date_with_weekday(biz_today)
     year = int(request.args.get('year', now_jst.year))
     month = int(request.args.get('month', now_jst.month))
     active_tab = request.args.get('tab', 'pane-wish')
-    if active_tab not in ('pane-wish', 'pane-pub', 'pane-actual'):
-        active_tab = 'pane-wish'
 
-    sinfo = staffs_db[sname]
-    sid = sinfo.get('shop_id', 'shop1')
-    shop_name = next((s['name'] for s in shops if s['id'] == sid), '店舗')
-
-    # 同店舗の公開済みシフトを日付ごとに集計
-    code_order = {name: str(info.get('staff_code', '9999')) for name, info in staffs_db.items()}
+    shop_pubs = [p for p in published_shifts_data if p.get('shop_id', 'shop1') == shop_id]
     daily_members = {}
-    date_labels = {biz_today: today_label}
-    for p in published_shifts_data:
-        if p.get('shop_id', 'shop1') != sid or p.get('shift') in ('-', '希望休', ''):
+    date_labels = {}
+    for p in shop_pubs:
+        d = p.get('date', '')
+        st = p.get('shift', '')
+        tm = p.get('time', '')
+        has_time = ('-' in tm and (tm.split('-')[0] != '' or (len(tm.split('-')) > 1 and tm.split('-')[1] != '')))
+        if st == '希望休' or (not has_time and st in ('-', '')):
             continue
-        dt_str = p.get('date', '')
-        if not dt_str:
-            continue
-        date_labels[dt_str] = format_date_with_weekday(dt_str)
-        daily_members.setdefault(dt_str, []).append({
-            'name': p.get('staff_name', ''),
-            'shift': p.get('shift', ''),
-            'time': p.get('time', '') or '時間指定なし',
-            'code': code_order.get(p.get('staff_name', ''), '9999')
+        date_labels[d] = format_date_with_weekday(d)
+        m_name = p.get('staff_name', '')
+        m_pos = normalize_pos(staffs_db.get(m_name, {}).get('default_position', ''))
+        daily_members.setdefault(d, []).append({
+            'name': m_name,
+            'shift': m_pos,
+            'time': tm if (tm and tm != '-') else '時間指定なし'
         })
 
-    for dt_str in daily_members:
-        daily_members[dt_str].sort(key=lambda x: (x['code'], x['name']))
+    date_labels[biz_today] = format_date_with_weekday(biz_today)
 
     my_wishes = []
-    for w in sorted([w for w in wishes_data if w.get('staff_name') == sname and w.get('shop_id', 'shop1') == sid], key=lambda x: x.get('date', '')):
-        wc = dict(w)
-        dt_str = w.get('date', '')
-        wc['date_label'] = format_date_with_weekday(dt_str)
-        wc['member_count'] = len(daily_members.get(dt_str, []))
-        my_wishes.append(wc)
+    for w in wishes_data:
+        if w.get('staff_name') == staff_name and w.get('shop_id', 'shop1') == shop_id:
+            d = w.get('date', '')
+            date_labels[d] = format_date_with_weekday(d)
+            my_wishes.append({
+                'date': d,
+                'date_label': format_date_with_weekday(d),
+                'shift': w.get('shift', ''),
+                'time': w.get('time', ''),
+                'member_count': len(daily_members.get(d, []))
+            })
+    my_wishes.sort(key=lambda x: x['date'])
 
-    my_pub = []
-    for p in sorted([p for p in published_shifts_data if p.get('staff_name') == sname and p.get('shop_id', 'shop1') == sid and p.get('shift') not in ('-', '希望休')], key=lambda x: x.get('date', '')):
-        pc = dict(p)
-        dt_str = p.get('date', '')
-        pc['date_label'] = format_date_with_weekday(dt_str)
-        pc['member_count'] = len(daily_members.get(dt_str, []))
-        my_pub.append(pc)
+    my_published = []
+    my_pos = normalize_pos(s_info.get('default_position', ''))
+    for p in shop_pubs:
+        if p.get('staff_name') == staff_name:
+            d = p.get('date', '')
+            st = p.get('shift', '')
+            tm = p.get('time', '')
+            has_time = ('-' in tm and (tm.split('-')[0] != '' or (len(tm.split('-')) > 1 and tm.split('-')[1] != '')))
+            if st == '希望休' or (not has_time and st in ('-', '')):
+                continue
+            disp_pos = f"出勤 ({my_pos})" if my_pos else "出勤"
+            my_published.append({
+                'date': d,
+                'date_label': format_date_with_weekday(d),
+                'display_shift': disp_pos,
+                'time': tm if tm != '-' else '',
+                'member_count': len(daily_members.get(d, []))
+            })
+    my_published.sort(key=lambda x: x['date'])
 
     month_prefix = f"{year}-{month:02d}"
+    my_actuals = [a for a in actual_shifts_data if a.get('shop_id', 'shop1') == shop_id and a.get('staff_name') == staff_name and str(a.get('date', '')).startswith(month_prefix) and a.get('status') != '欠勤']
     my_actual_records = []
-    confirmed_dates = set()
-    total_days = 0
     total_mins = 0
-
-    raw_actuals = sorted(
-        [a for a in actual_shifts_data if a.get('staff_name') == sname and a.get('shop_id', 'shop1') == sid and str(a.get('date', '')).startswith(month_prefix)],
-        key=lambda x: x.get('date', '')
-    )
-    for act in raw_actuals:
-        dt_str = act.get('date', '')
-        confirmed_dates.add(dt_str)
-        st = act.get('status', '定時')
-        tm = act.get('time', '')
-        mins = 0 if st == '欠勤' else calc_work_minutes(tm)
-        if st != '欠勤':
-            total_days += 1
-            total_mins += mins
+    for a in sorted(my_actuals, key=lambda x: x.get('date', '')):
+        d = a.get('date', '')
+        date_labels[d] = format_date_with_weekday(d)
+        mins = calc_work_minutes(a.get('time', ''))
+        total_mins += mins
         my_actual_records.append({
-            'date': dt_str,
-            'date_label': format_date_with_weekday(dt_str),
-            'status': st,
-            'time_disp': tm if tm else '時間未設定',
+            'date': d,
+            'date_label': format_date_with_weekday(d),
+            'status': a.get('status', '定時'),
+            'time_disp': a.get('time', '-'),
             'hours': round(mins / 60.0, 2)
         })
 
     my_pending_logs = []
-    raw_tc = sorted(
-        [t for t in timeclock_logs if t.get('staff_name') == sname and t.get('shop_id', 'shop1') == sid and str(t.get('date', '')).startswith(month_prefix) and t.get('approved') != '1'],
-        key=lambda x: x.get('date', '')
-    )
-    for t in raw_tc:
-        dt_str = t.get('date', '')
-        if dt_str in confirmed_dates:
-            continue
-        r_in = t.get('rounded_in') or t.get('clock_in')
-        r_out = t.get('rounded_out') or t.get('clock_out')
-        if r_in and r_out:
-            mins = calc_work_minutes(f"{r_in}-{r_out}")
-            hours_disp = f"約 {round(mins / 60.0, 2)} 時間"
-            time_disp = f"{r_in} 〜 {r_out}"
-        else:
-            hours_disp = "勤務中"
-            time_disp = f"{t.get('clock_in', '')} 〜 勤務中"
-        my_pending_logs.append({
-            'date': dt_str,
-            'date_label': format_date_with_weekday(dt_str),
-            'time_disp': time_disp,
-            'hours_disp': hours_disp
-        })
-
-    actual_summary = {
-        'days': total_days,
-        'hours': round(total_mins / 60.0, 2)
-    }
+    for t in timeclock_logs:
+        if t.get('shop_id', 'shop1') == shop_id and t.get('staff_name') == staff_name and str(t.get('date', '')).startswith(month_prefix) and t.get('approved') != '1':
+            d = t.get('date', '')
+            date_labels[d] = format_date_with_weekday(d)
+            c_in, c_out = t.get('clock_in', ''), t.get('clock_out', '')
+            mins = calc_work_minutes(f"{t.get('rounded_in') or c_in}-{t.get('rounded_out') or c_out}") if (c_in and c_out) else 0
+            my_pending_logs.append({
+                'date': d,
+                'date_label': format_date_with_weekday(d),
+                'time_disp': f"{c_in} 〜 {c_out or '勤務中'}",
+                'hours_disp': f"{round(mins / 60.0, 2)} 時間" if mins > 0 else '勤務中'
+            })
 
     return render_template_string(
         STAFF_TEMPLATE,
-        clock_picker_partial=CLOCK_PICKER_PARTIAL,
-        staff_name=sname, shop_name=shop_name, deadlines=deadline_settings,
-        biz_today=biz_today, today_label=today_label,
+        staff_name=staff_name,
+        shop_name=shop_name,
+        active_tab=active_tab,
+        deadlines=deadline_settings,
+        my_wishes=my_wishes,
+        my_published=my_published,
+        biz_today=biz_today,
+        today_label=format_date_with_weekday(biz_today),
         today_member_count=len(daily_members.get(biz_today, [])),
+        current_year=year,
+        current_month=month,
+        actual_summary={'days': len(my_actual_records), 'hours': round(total_mins / 60.0, 2)},
+        my_actual_records=my_actual_records,
+        my_pending_logs=my_pending_logs,
         daily_members_json=json.dumps(daily_members, ensure_ascii=False),
         date_labels_json=json.dumps(date_labels, ensure_ascii=False),
-        current_year=year, current_month=month, active_tab=active_tab,
-        my_wishes=my_wishes, my_published=my_pub,
-        my_actual_records=my_actual_records, my_pending_logs=my_pending_logs,
-        actual_summary=actual_summary
+        clock_picker_partial=CLOCK_PICKER_PARTIAL
     )
 
 @app.route('/staff_login', methods=['POST'])
@@ -2113,290 +2229,345 @@ def staff_login():
     code = request.form.get('staff_code', '').strip()
     pw = request.form.get('password', '').strip()
     for name, info in staffs_db.items():
-        if str(info.get('staff_code')) == code and str(info.get('password')) == pw:
+        if str(info.get('staff_code', '')).strip() == code and str(info.get('password', '')).strip() == pw:
             session['staff_name'] = name
             return redirect('/staff')
-    return redirect('/staff?error=1')
+    return redirect('/staff?login_error=1')
 
 @app.route('/staff_logout')
 def staff_logout():
     session.pop('staff_name', None)
     return redirect('/staff')
 
+@app.route('/api/staff_submit_wish', methods=['POST'])
+def api_staff_submit_wish():
+    staff_name = session.get('staff_name')
+    if not staff_name or staff_name not in staffs_db:
+        return jsonify({'success': False, 'message': 'ログインが必要です'})
+    data = request.json
+    date_str = data.get('date', '').strip()
+    shift_val = data.get('shift', '出勤希望')
+    time_val = data.get('time', '-')
+    if not date_str:
+        return jsonify({'success': False, 'message': '日付を選択してください'})
+    shop_id = staffs_db[staff_name].get('shop_id', 'shop1')
+    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id') == shop_id and w.get('staff_name') == staff_name and w.get('date') == date_str)]
+    wishes_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': shift_val, 'time': time_val})
+    save_data(immediate=True, targets=['Wishes'])
+    return jsonify({'success': True, 'message': '希望シフトを提出しました！'})
+
+@app.route('/api/staff_delete_wish', methods=['POST'])
+def api_staff_delete_wish():
+    staff_name = session.get('staff_name')
+    if not staff_name or staff_name not in staffs_db:
+        return jsonify({'success': False, 'message': 'ログインが必要です'})
+    date_str = request.json.get('date', '')
+    shop_id = staffs_db[staff_name].get('shop_id', 'shop1')
+    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id') == shop_id and w.get('staff_name') == staff_name and w.get('date') == date_str)]
+    save_data(immediate=True, targets=['Wishes'])
+    return jsonify({'success': True, 'message': '希望を取り消しました'})
+
+@app.route('/api/verify_admin_return', methods=['POST'])
+def api_verify_admin_return():
+    data = request.json
+    if data.get('password') == admin_credentials.get('password', '1234'):
+        if not data.get('keep_clock_mode'):
+            session['is_admin'] = True
+        return jsonify({'success': True})
+    return jsonify({'success': False})
+
 @app.route('/api/sync_from_sheets', methods=['POST'])
 def api_sync_from_sheets():
     ok = refresh_global_data()
-    return jsonify({'success': True, 'synced': ok, 'message': '最新データを同期しました'})
+    return jsonify({'success': ok, 'message': '最新データに同期しました' if ok else '現在保存処理中のため少し待ってから再試行してください'})
+
+@app.route('/api/add_staff', methods=['POST'])
+def api_add_staff():
+    data = request.json
+    name = data.get('name', '').strip()
+    if not name:
+        return jsonify({'success': False, 'message': 'スタッフ名を入力してください'})
+    if name in staffs_db:
+        return jsonify({'success': False, 'message': '同じ名前のスタッフが既に登録されています'})
+    code = data.get('staff_code', '').strip() or get_next_staff_code(staffs_db)
+    staffs_db[name] = {
+        'password': '0000',
+        'hourly_wage': int(data.get('wage', 1100)),
+        'default_position': normalize_pos(data.get('default_position', '')),
+        'shop_id': data.get('shop_id', 'shop1'),
+        'staff_code': code
+    }
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': f'「{name}」(No.{code}) を追加しました'})
+
+@app.route('/api/update_staff_info', methods=['POST'])
+def api_update_staff_info():
+    data = request.json
+    name = data.get('staff_name', '')
+    if name not in staffs_db:
+        return jsonify({'success': False, 'message': 'スタッフが見つかりません'})
+    if data.get('staff_code'):
+        staffs_db[name]['staff_code'] = str(data['staff_code']).strip()
+    if data.get('new_password'):
+        staffs_db[name]['password'] = str(data['new_password']).strip()
+    if data.get('new_wage') != '':
+        staffs_db[name]['hourly_wage'] = int(data['new_wage'])
+    staffs_db[name]['default_position'] = normalize_pos(data.get('default_position', ''))
+    save_data(immediate=True, targets=['Staff'])
+    return jsonify({'success': True, 'message': f'「{name}」さんの情報を更新しました'})
+
+@app.route('/api/delete_staff', methods=['POST'])
+def api_delete_staff():
+    name = request.json.get('name', '')
+    if name in staffs_db:
+        del staffs_db[name]
+        save_data(immediate=True, targets=['Staff'])
+        return jsonify({'success': True, 'message': f'「{name}」さんを削除しました'})
+    return jsonify({'success': False, 'message': '見つかりません'})
+
+@app.route('/api/update_deadline', methods=['POST'])
+def api_update_deadline():
+    data = request.json
+    deadline_settings['deadline_first'] = data.get('deadline_first', '').replace('T', ' ')
+    deadline_settings['deadline_second'] = data.get('deadline_second', '').replace('T', ' ')
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': '提出締切日時を保存しました'})
+
+@app.route('/api/update_requirement', methods=['POST'])
+def api_update_requirement():
+    data = request.json
+    day = data.get('day', '月')
+    required_settings[day] = {
+        'K': int(data.get('req_k', 0)),
+        'F': int(data.get('req_f', 0)),
+        'Y': int(data.get('req_y', 0))
+    }
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': f'{day}曜日の必要人数を保存しました'})
 
 @app.route('/api/update_shift', methods=['POST'])
 def api_update_shift():
-    d = request.json
-    sid, sname, dt, sh, tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['shift'], d.get('time', '')
-    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
-    if sh != '-' or tm:
-        shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': sh, 'time': tm})
+    data = request.json
+    shop_id = data.get('shop_id', 'shop1')
+    staff_name = data.get('staff_name', '')
+    date_str = data.get('date', '')
+    shift_val = data.get('shift', '-')
+    time_val = data.get('time', '')
+
+    shifts_data[:] = [s for s in shifts_data if not (s.get('shop_id') == shop_id and s.get('staff_name') == staff_name and s.get('date') == date_str)]
+    if shift_val != '-' or time_val:
+        shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': shift_val, 'time': time_val})
     save_data(immediate=False, targets=['Shifts'])
     return jsonify({'success': True, 'saved_at': get_now_jst().strftime('%H:%M:%S')})
 
+def apply_wish_record(shop_id, staff_name, date_str, wish_shift, wish_time):
+    shifts_data[:] = [s for s in shifts_data if not (s.get('shop_id') == shop_id and s.get('staff_name') == staff_name and s.get('date') == date_str)]
+    if wish_shift == '希望休':
+        shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': '希望休', 'time': ''})
+    else:
+        tm = wish_time if (wish_time and wish_time != '-' and '-' in wish_time and wish_time != '-') else '17:00-'
+        shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': '出勤', 'time': tm})
+
 @app.route('/api/apply_one_wish', methods=['POST'])
 def api_apply_one_wish():
-    d = request.json
-    sid, sname, dt, w_sh, w_tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['shift'], d.get('time', '')
-    assigned = '希望休' if w_sh == '希望休' else (staffs_db.get(sname, {}).get('default_position') or 'F (フロント)')
-    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
-    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': assigned, 'time': '' if w_sh == '希望休' else (w_tm if w_tm != '-' else '')})
+    data = request.json
+    apply_wish_record(data.get('shop_id', 'shop1'), data.get('staff_name', ''), data.get('date', ''), data.get('shift', ''), data.get('time', ''))
     save_data(immediate=True, targets=['Shifts'])
-    return jsonify({'success': True, 'message': f'{sname}さんの希望を反映しました'})
+    return jsonify({'success': True, 'message': '希望をシフト表に反映しました'})
 
 @app.route('/api/apply_all_wishes', methods=['POST'])
 def api_apply_all_wishes():
-    sid = request.json.get('shop_id', 'shop1')
+    shop_id = request.json.get('shop_id', 'shop1')
     cnt = 0
     for w in wishes_data:
-        if w.get('shop_id', 'shop1') != sid:
-            continue
-        sname, dt, w_sh, w_tm = w['staff_name'], w['date'], w['shift'], w.get('time', '')
-        assigned = '希望休' if w_sh == '希望休' else (staffs_db.get(sname, {}).get('default_position') or 'F (フロント)')
-        shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
-        shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': assigned, 'time': '' if w_sh == '希望休' else (w_tm if w_tm != '-' else '')})
-        cnt += 1
+        if w.get('shop_id', 'shop1') == shop_id:
+            apply_wish_record(shop_id, w.get('staff_name', ''), w.get('date', ''), w.get('shift', ''), w.get('time', ''))
+            cnt += 1
     save_data(immediate=True, targets=['Shifts'])
-    return jsonify({'success': True, 'message': f'{cnt}件の希望シフトを一括反映しました'})
+    return jsonify({'success': True, 'message': f'{cnt}件の希望をシフト表に反映しました'})
 
 @app.route('/api/generate_auto_shift', methods=['POST'])
 def api_generate_auto_shift():
-    d = request.json
-    sid, year, month, unit = d.get('shop_id', 'shop1'), int(d['year']), int(d['month']), str(d.get('unit', 'all'))
+    data = request.json
+    shop_id = data.get('shop_id', 'shop1')
+    year = int(data.get('year', get_now_jst().year))
+    month = int(data.get('month', get_now_jst().month))
+    unit = str(data.get('unit', 'all'))
+
     if unit == 'all':
         f_half, s_half, _ = get_month_days(year, month)
         target_days = f_half + s_half
     else:
-        target_days = get_month_weeks(year, month)[int(unit)]
-    target_dates = {day['full_date'] for day in target_days}
-    shifts_data[:] = [x for x in shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('date') in target_dates)]
+        weeks = get_month_weeks(year, month)
+        target_days = weeks[int(unit)]
 
-    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == sid}
-    wish_map = {(w['staff_name'], w['date']): w for w in wishes_data if w.get('shop_id', 'shop1') == sid}
+    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == shop_id}
+    wish_map = {(w.get('staff_name'), w.get('date')): w for w in wishes_data if w.get('shop_id', 'shop1') == shop_id}
+    work_counts = {name: 0 for name in shop_staffs}
 
-    for day in target_days:
-        dt = day['full_date']
-        req = dict(required_settings.get(day['weekday'], {'K (キッチン)': 2, 'F (フロント)': 2, 'Y (やきば)': 1}))
-        assigned_today = set()
-        for sname, sinfo in shop_staffs.items():
-            w = wish_map.get((sname, dt))
+    for day_info in target_days:
+        d_str = day_info['full_date']
+        wd = day_info['weekday']
+        req = required_settings.get(wd, {'K': 2, 'F': 2, 'Y': 1})
+
+        shifts_data[:] = [s for s in shifts_data if not (s.get('shop_id') == shop_id and s.get('date') == d_str)]
+
+        off_staffs = set()
+        wished_work = {}
+        for name in shop_staffs:
+            w = wish_map.get((name, d_str))
             if w:
-                if w['shift'] == '希望休':
-                    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': '希望休', 'time': ''})
-                    assigned_today.add(sname)
+                if w.get('shift') == '希望休':
+                    off_staffs.add(name)
+                    shifts_data.append({'shop_id': shop_id, 'staff_name': name, 'date': d_str, 'shift': '希望休', 'time': ''})
                 else:
-                    pos = sinfo.get('default_position') or 'F (フロント)'
-                    shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': pos, 'time': w.get('time', '') if w.get('time') != '-' else ''})
-                    assigned_today.add(sname)
-                    if pos in req and req[pos] > 0:
-                        req[pos] -= 1
-        for pos, needed in req.items():
-            for _ in range(needed):
-                cand = next((sn for sn, si in shop_staffs.items() if sn not in assigned_today and si.get('default_position') == pos), None)
-                if not cand:
-                    cand = next((sn for sn in shop_staffs if sn not in assigned_today), None)
-                if cand:
-                    shifts_data.append({'shop_id': sid, 'staff_name': cand, 'date': dt, 'shift': pos, 'time': '17:00-23:00'})
-                    assigned_today.add(cand)
+                    wished_work[name] = w.get('time') if (w.get('time') and w.get('time') != '-') else '17:00-23:00'
+
+        for pos in ['K', 'F', 'Y']:
+            needed = int(req.get(pos, 0))
+            candidates = [n for n, info in shop_staffs.items() if info.get('default_position') == pos and n not in off_staffs]
+            candidates.sort(key=lambda n: (0 if n in wished_work else 1, work_counts[n]))
+            for chosen in candidates[:needed]:
+                tm = wished_work.get(chosen, '17:00-23:00')
+                shifts_data.append({'shop_id': shop_id, 'staff_name': chosen, 'date': d_str, 'shift': '出勤', 'time': tm})
+                work_counts[chosen] += 1
+
     save_data(immediate=True, targets=['Shifts'])
-    return jsonify({'success': True, 'message': '自動シフトを作成しました'})
+    return jsonify({'success': True, 'message': '自動シフトを作成しました！'})
 
 @app.route('/api/publish_shifts', methods=['POST'])
 def api_publish_shifts():
-    sid = request.json.get('shop_id', 'shop1')
-    published_shifts_data[:] = [x for x in published_shifts_data if x.get('shop_id', 'shop1') != sid] + [dict(x) for x in shifts_data if x.get('shop_id', 'shop1') == sid]
+    shop_id = request.json.get('shop_id', 'shop1')
+    published_shifts_data[:] = [p for p in published_shifts_data if p.get('shop_id', 'shop1') != shop_id]
+    for s in shifts_data:
+        if s.get('shop_id', 'shop1') == shop_id:
+            published_shifts_data.append(dict(s))
     save_data(immediate=True, targets=['Published'])
-    return jsonify({'success': True, 'message': 'シフトを確定しスタッフ画面へ公開しました'})
-
-@app.route('/api/add_staff', methods=['POST'])
-def api_add_staff():
-    d = request.json
-    name = d['name'].strip()
-    if not name or name in staffs_db:
-        return jsonify({'success': False, 'message': '名前が空または既に登録されています'})
-    code = d.get('staff_code') or get_next_staff_code(staffs_db)
-    staffs_db[name] = {'password': '0000', 'hourly_wage': int(d.get('wage', 1100)), 'default_position': d.get('default_position', ''), 'shop_id': d.get('shop_id', 'shop1'), 'staff_code': code}
-    save_data(immediate=True, targets=['Staff'])
-    return jsonify({'success': True, 'message': f'{name}さん（No.{code}）を追加しました'})
-
-@app.route('/api/update_staff_info', methods=['POST'])
-def api_update_staff_info():
-    d = request.json
-    name = d['staff_name']
-    if name not in staffs_db:
-        return jsonify({'success': False, 'message': 'スタッフが見つかりません'})
-    if d.get('staff_code'): staffs_db[name]['staff_code'] = d['staff_code']
-    if d.get('new_password'): staffs_db[name]['password'] = d['new_password']
-    if d.get('new_wage'): staffs_db[name]['hourly_wage'] = int(d['new_wage'])
-    staffs_db[name]['default_position'] = d.get('default_position', '')
-    save_data(immediate=True, targets=['Staff'])
-    return jsonify({'success': True, 'message': 'スタッフ情報を更新しました'})
-
-@app.route('/api/delete_staff', methods=['POST'])
-def api_delete_staff():
-    name = request.json['name']
-    staffs_db.pop(name, None)
-    save_data(immediate=True, targets=['Staff'])
-    return jsonify({'success': True, 'message': f'{name}さんを削除しました'})
-
-@app.route('/api/update_deadline', methods=['POST'])
-def api_update_deadline():
-    d = request.json
-    deadline_settings['deadline_first'] = d['deadline_first'].replace('T', ' ')
-    deadline_settings['deadline_second'] = d['deadline_second'].replace('T', ' ')
-    save_data(immediate=True, targets=['Settings'])
-    return jsonify({'success': True, 'message': '提出期限を保存しました'})
-
-@app.route('/api/update_requirement', methods=['POST'])
-def api_update_requirement():
-    d = request.json
-    required_settings[d['day']] = {'K (キッチン)': int(d['req_k']), 'F (フロント)': int(d['req_f']), 'Y (やきば)': int(d['req_y'])}
-    save_data(immediate=True, targets=['Settings'])
-    return jsonify({'success': True, 'message': f"{d['day']}曜日の必要人数を保存しました"})
-
-@app.route('/api/update_shop', methods=['POST'])
-def api_update_shop():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者ログインが必要です'})
-    d = request.json
-    sid = str(d.get('shop_id', '')).strip()
-    new_name = str(d.get('shop_name', '')).strip()
-    new_short = str(d.get('short_name', '')).strip()
-    if not sid or not new_name or not new_short:
-        return jsonify({'success': False, 'message': '店舗名と店舗略称を入力してください'})
-    for s in shops:
-        if s['id'] == sid:
-            s['name'] = new_name
-            s['short_name'] = new_short
-            save_data(immediate=True, targets=['Settings'])
-            return jsonify({'success': True, 'message': f'店舗名を「{new_name}」に変更しました'})
-    return jsonify({'success': False, 'message': '対象の店舗が見つかりません'})
-
-@app.route('/api/add_shop', methods=['POST'])
-def api_add_shop():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者ログインが必要です'})
-    d = request.json
-    new_id = f"shop{len(shops) + 1}"
-    while any(s['id'] == new_id for s in shops):
-        new_id = f"shop{int(time.time())}"
-    shops.append({'id': new_id, 'name': d['shop_name'], 'short_name': d['short_name']})
-    save_data(immediate=True, targets=['Settings'])
-    return jsonify({'success': True, 'message': '新しい店舗を追加しました'})
-
-@app.route('/api/update_password', methods=['POST'])
-def api_update_password():
-    if not session.get('is_admin'):
-        return jsonify({'success': False, 'message': '管理者ログインが必要です'})
-    d = request.json
-    if d.get('new_password'): admin_credentials['password'] = d['new_password']
-    if d.get('new_clock_pin'): admin_credentials['clock_pin'] = d['new_clock_pin']
-    save_data(immediate=True, targets=['Settings'])
-    return jsonify({'success': True, 'message': 'パスワード設定を保存しました'})
+    return jsonify({'success': True, 'message': 'シフトを確定し、スタッフ画面へ公開しました！'})
 
 @app.route('/api/update_actual_shift', methods=['POST'])
 def api_update_actual_shift():
-    d = request.json
-    sid, sname, dt, st, tm = d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['status'], d.get('time', '')
-    actual_shifts_data[:] = [x for x in actual_shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
-    actual_shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'status': st, 'time': tm})
+    data = request.json
+    shop_id = data.get('shop_id', 'shop1')
+    staff_name = data.get('staff_name', '')
+    date_str = data.get('date', '')
+    status_val = data.get('status', '定時')
+    time_val = data.get('time', '')
+    actual_shifts_data[:] = [a for a in actual_shifts_data if not (a.get('shop_id') == shop_id and a.get('staff_name') == staff_name and a.get('date') == date_str)]
+    actual_shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'status': status_val, 'time': time_val})
     save_data(immediate=True, targets=['Actual'])
-    return jsonify({'success': True, 'message': '実績データを保存しました'})
+    return jsonify({'success': True, 'message': '勤務実績を保存しました'})
 
 @app.route('/api/timeclock', methods=['POST'])
 def api_timeclock():
-    d = request.json
-    sid, code, pw, act = d.get('shop_id', 'shop1'), str(d.get('staff_code', '')).strip(), str(d.get('password', '')).strip(), d.get('action')
-    target_name = next((n for n, i in staffs_db.items() if i.get('shop_id', 'shop1') == sid and str(i.get('staff_code')) == code and str(i.get('password')) == pw), None)
+    data = request.json
+    shop_id = data.get('shop_id', 'shop1')
+    code = str(data.get('staff_code', '')).strip()
+    pw = str(data.get('password', '')).strip()
+    action = data.get('action', '')
+
+    target_name = None
+    for name, info in staffs_db.items():
+        if info.get('shop_id', 'shop1') == shop_id and str(info.get('staff_code', '')).strip() == code:
+            if str(info.get('password', '')).strip() == pw:
+                target_name = name
+            else:
+                return jsonify({'success': False, 'message': 'パスワードが違います'})
+            break
     if not target_name:
-        return jsonify({'success': False, 'message': 'シフト番号またはパスワードが正しくありません'})
+        return jsonify({'success': False, 'message': 'この店舗に該当するシフト番号が見つかりません'})
 
     now_jst = get_now_jst()
     biz_date = get_business_date(now_jst)
     now_hm = now_jst.strftime('%H:%M')
 
-    if act == 'in':
-        r_in = round_time_30min(now_hm, 'in')
-        timeclock_logs.append({'id': str(int(time.time() * 1000)), 'shop_id': sid, 'staff_name': target_name, 'date': biz_date, 'clock_in': now_hm, 'clock_out': '', 'rounded_in': r_in, 'rounded_out': '', 'approved': '0'})
+    open_log = next((t for t in reversed(timeclock_logs) if t.get('shop_id') == shop_id and t.get('staff_name') == target_name and t.get('date') == biz_date and not t.get('clock_out')), None)
+
+    if action == 'in':
+        if open_log:
+            return jsonify({'success': False, 'message': f'{target_name}さんは既に出勤打刻済みです（{open_log["clock_in"]}）'})
+        log_id = f"tc_{int(time.time() * 1000)}"
+        timeclock_logs.append({
+            'id': log_id, 'shop_id': shop_id, 'staff_name': target_name, 'date': biz_date,
+            'clock_in': now_hm, 'clock_out': '', 'rounded_in': round_time_30min(now_hm, 'in'), 'rounded_out': '', 'approved': '0'
+        })
         save_data(immediate=True, targets=['TimeClock'])
-        return jsonify({'success': True, 'message': f'{target_name}さん おはようございます！\n出勤打刻: {now_hm}（丸め: {r_in}）'})
+        return jsonify({'success': True, 'message': f'☀️ {target_name}さん 出勤打刻完了（{now_hm}）'})
     else:
-        open_log = next((t for t in reversed(timeclock_logs) if t.get('shop_id', 'shop1') == sid and t.get('staff_name') == target_name and not t.get('clock_out')), None)
         if not open_log:
-            return jsonify({'success': False, 'message': '未退勤の出勤記録が見つかりません'})
-        r_out = round_time_30min(now_hm, 'out')
+            return jsonify({'success': False, 'message': f'{target_name}さんの未退勤データが見つかりません'})
         open_log['clock_out'] = now_hm
-        open_log['rounded_out'] = r_out
+        open_log['rounded_out'] = round_time_30min(now_hm, 'out')
         save_data(immediate=True, targets=['TimeClock'])
-        return jsonify({'success': True, 'message': f'{target_name}さん お疲れ様でした！\n退勤打刻: {now_hm}（丸め: {r_out}）'})
+        return jsonify({'success': True, 'message': f'🌙 {target_name}さん 退勤打刻完了（{now_hm}）'})
 
 @app.route('/api/approve_timeclock', methods=['POST'])
 def api_approve_timeclock():
-    d = request.json
-    lid, sid, sname, dt, cin, cout = str(d['id']), d.get('shop_id', 'shop1'), d['staff_name'], d['date'], d['clock_in'], d['clock_out']
+    data = request.json
+    log_id = data.get('id', '')
+    shop_id = data.get('shop_id', 'shop1')
+    staff_name = data.get('staff_name', '')
+    date_str = data.get('date', '')
+    c_in = data.get('clock_in', '')
+    c_out = data.get('clock_out', '')
+
     for t in timeclock_logs:
-        if str(t.get('id')) == lid:
-            t['rounded_in'] = cin
-            t['rounded_out'] = cout
+        if t.get('id') == log_id:
+            t['rounded_in'] = c_in
+            t['rounded_out'] = c_out
             t['approved'] = '1'
             break
-    actual_shifts_data[:] = [x for x in actual_shifts_data if not (x.get('shop_id', 'shop1') == sid and x.get('staff_name') == sname and x.get('date') == dt)]
-    actual_shifts_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'status': '定時', 'time': f"{cin}-{cout}"})
+
+    actual_shifts_data[:] = [a for a in actual_shifts_data if not (a.get('shop_id') == shop_id and a.get('staff_name') == staff_name and a.get('date') == date_str)]
+    actual_shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'status': '定時', 'time': f"{c_in}-{c_out}"})
     save_data(immediate=True, targets=['TimeClock', 'Actual'])
-    return jsonify({'success': True, 'message': f'{sname}さんの勤怠（{cin}〜{cout}）を確定しました'})
+    return jsonify({'success': True, 'message': f'{staff_name}さんの勤怠（{c_in}〜{c_out}）を確定しました'})
 
 @app.route('/api/delete_timeclock', methods=['POST'])
 def api_delete_timeclock():
-    lid = str(request.json['id'])
-    timeclock_logs[:] = [t for t in timeclock_logs if str(t.get('id')) != lid]
+    log_id = request.json.get('id', '')
+    timeclock_logs[:] = [t for t in timeclock_logs if t.get('id') != log_id]
     save_data(immediate=True, targets=['TimeClock'])
     return jsonify({'success': True, 'message': '打刻ログを削除しました'})
 
 @app.route('/api/delete_month_timeclock', methods=['POST'])
 def api_delete_month_timeclock():
-    d = request.json
-    sid, prefix = d.get('shop_id', 'shop1'), f"{int(d['year'])}-{int(d['month']):02d}"
-    timeclock_logs[:] = [t for t in timeclock_logs if not (t.get('shop_id', 'shop1') == sid and str(t.get('date', '')).startswith(prefix))]
+    data = request.json
+    shop_id = data.get('shop_id', 'shop1')
+    prefix = f"{int(data.get('year'))}-{int(data.get('month')):02d}"
+    timeclock_logs[:] = [t for t in timeclock_logs if not (t.get('shop_id') == shop_id and str(t.get('date', '')).startswith(prefix))]
     save_data(immediate=True, targets=['TimeClock'])
-    return jsonify({'success': True, 'message': f'{prefix}の打刻ログをすべて削除しました'})
+    return jsonify({'success': True, 'message': f'{prefix} の打刻ログを一括削除しました'})
 
-@app.route('/api/verify_admin_return', methods=['POST'])
-def api_verify_admin_return():
-    d = request.json
-    if d.get('password') == admin_credentials.get('password', '1234'):
-        if not d.get('keep_clock_mode'):
-            session['is_admin'] = True
-        return jsonify({'success': True})
-    return jsonify({'success': False})
+@app.route('/api/update_shop', methods=['POST'])
+def api_update_shop():
+    data = request.json
+    sid = data.get('shop_id', '')
+    for s in shops:
+        if s['id'] == sid:
+            s['name'] = data.get('shop_name', s['name'])
+            s['short_name'] = data.get('short_name', s['short_name'])
+            save_data(immediate=True, targets=['Settings'])
+            return jsonify({'success': True, 'message': '店舗情報を更新しました'})
+    return jsonify({'success': False, 'message': '店舗が見つかりません'})
 
-@app.route('/api/staff_submit_wish', methods=['POST'])
-def api_staff_submit_wish():
-    sname = session.get('staff_name')
-    if not sname:
-        return jsonify({'success': False, 'message': 'ログインが必要です'})
-    d = request.json
-    sid = staffs_db[sname].get('shop_id', 'shop1')
-    dt = d['date']
-    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == sid and w.get('staff_name') == sname and w.get('date') == dt)]
-    wishes_data.append({'shop_id': sid, 'staff_name': sname, 'date': dt, 'shift': d['shift'], 'time': d.get('time', '-')})
-    save_data(immediate=True, targets=['Wishes'])
-    return jsonify({'success': True, 'message': 'シフト希望を提出しました'})
+@app.route('/api/add_shop', methods=['POST'])
+def api_add_shop():
+    data = request.json
+    new_id = f"shop{len(shops) + 1}_{int(time.time()) % 1000}"
+    shops.append({'id': new_id, 'name': data.get('shop_name', ''), 'short_name': data.get('short_name', '')})
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': '新しい店舗を追加しました'})
 
-@app.route('/api/staff_delete_wish', methods=['POST'])
-def api_staff_delete_wish():
-    sname = session.get('staff_name')
-    if not sname:
-        return jsonify({'success': False, 'message': 'ログインが必要です'})
-    sid = staffs_db[sname].get('shop_id', 'shop1')
-    dt = request.json['date']
-    wishes_data[:] = [w for w in wishes_data if not (w.get('shop_id', 'shop1') == sid and w.get('staff_name') == sname and w.get('date') == dt)]
-    save_data(immediate=True, targets=['Wishes'])
-    return jsonify({'success': True, 'message': '希望を取り消しました'})
+@app.route('/api/update_password', methods=['POST'])
+def api_update_password():
+    data = request.json
+    if data.get('new_password'):
+        admin_credentials['password'] = data['new_password'].strip()
+    if data.get('new_clock_pin'):
+        admin_credentials['clock_pin'] = data['new_clock_pin'].strip()
+    save_data(immediate=True, targets=['Settings'])
+    return jsonify({'success': True, 'message': 'パスワード設定を保存しました'})
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
-    app.run(host='0.0.0.0', port=port, debug=False)
+    app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), debug=False)
