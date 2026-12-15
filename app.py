@@ -588,7 +588,7 @@ window.clockPicker = {
 """
 
 # ==========================================
-# HTML - 管理者画面
+# HTML - 管理者画面（自動更新なし・手動同期のみ）
 # ==========================================
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -644,10 +644,6 @@ HTML_TEMPLATE = """
     .badge-approved { background: #27ae60; color: #fff; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; }
     .mgr-badge { background: #D4AF37; color: #121212; padding: 1px 5px; border-radius: 3px; font-size: 9px; font-weight: bold; }
     .save-indicator { font-size: 11px; color: #4caf50; background: #1a2e1a; padding: 4px 8px; border-radius: 4px; border: 1px solid #2e7d32; }
-    .refresh-indicator { font-size: 11px; color: #64b5f6; background: #152232; padding: 4px 8px; border-radius: 4px; border: 1px solid #1976d2; }
-    .refresh-indicator.paused { color: #FFA726; background: #2e2212; border-color: #f57c00; }
-    .pause-btn { font-size: 11px; padding: 4px 8px; background: #262626; color: #E0E0E0; border: 1px solid #555; border-radius: 4px; cursor: pointer; font-weight: bold; }
-    .pause-btn.is-paused { background: #2E7D32; color: #fff; border-color: #4caf50; }
     .today-kpi { background: #262626; border: 1px solid #333; border-radius: 6px; padding: 10px 14px; margin-bottom: 10px; display: inline-block; min-width: 200px; }
     .today-kpi-label { font-size: 11px; color: #aaa; margin-bottom: 4px; }
     .today-kpi-val { font-size: 22px; font-weight: bold; color: #FFA726; }
@@ -660,8 +656,6 @@ HTML_TEMPLATE = """
     <h1><strong>{{ current_shop.name }}</strong> 管理画面</h1>
     <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
       {% if is_admin %}
-      <span id="refreshCountdown" class="refresh-indicator">🔄 自動更新まで 60秒</span>
-      <button type="button" id="togglePauseBtn" class="pause-btn" onclick="window.customActions.toggleAutoRefreshPause()">⏸️ 一時停止</button>
       <span id="saveStatus" class="save-indicator">☁️ 保存済 ({{ last_saved_str }})</span>
       {% endif %}
       <select onchange="window.location.href='/?shop_id=' + this.value" style="font-size: 12px; padding: 4px; border-color: #D4AF37; font-weight: bold;">
@@ -700,7 +694,7 @@ HTML_TEMPLATE = """
         </ul>
         <button onclick="window.customActions.generateAutoShift()" style="width: 100%; margin-top: 12px; background: #8e44ad; padding: 8px; font-size: 12px; color: white;">🤖 自動シフト作成</button>
         <button class="btn-green" onclick="window.customActions.publishShifts()" style="width: 100%; margin-top: 8px; padding: 8px; font-size: 12px; background: #27ae60;">📢 シフトを確定・公開</button>
-        <button onclick="window.customActions.syncFromSheets()" style="width: 100%; margin-top: 15px; background: #3498db; padding: 8px; font-size: 12px; color: white;">🔄 今すぐ最新同期</button>
+        <button id="manualSyncBtn" onclick="window.customActions.syncFromSheets()" style="width: 100%; margin-top: 15px; background: #3498db; padding: 8px; font-size: 12px; color: white;">🔄 今すぐ最新同期</button>
       </aside>
 
       <main id="mainContent">
@@ -1118,7 +1112,16 @@ HTML_TEMPLATE = """
         return fetch(location.href).then(r => r.text()).then(html => {
           const doc = new DOMParser().parseFromString(html, 'text/html');
           const newMain = doc.getElementById('mainContent'), curMain = document.getElementById('mainContent');
-          if (newMain && curMain) { curMain.innerHTML = newMain.innerHTML; restoreTabState(); applyScrollPositions(pos); }
+          if (newMain && curMain) {
+            curMain.style.minHeight = curMain.offsetHeight + 'px';
+            curMain.innerHTML = newMain.innerHTML;
+            restoreTabState();
+            applyScrollPositions(pos);
+            requestAnimationFrame(() => {
+              applyScrollPositions(pos);
+              curMain.style.minHeight = '';
+            });
+          }
           const newSave = doc.getElementById('saveStatus'), curSave = document.getElementById('saveStatus');
           if (newSave && curSave) curSave.innerText = newSave.innerText;
         });
@@ -1164,53 +1167,18 @@ HTML_TEMPLATE = """
           if (yDiv) { yDiv.innerText = `Y: ${y} / ${reqY}`; yDiv.style.color = (y < reqY) ? '#ff5252' : '#4caf50'; }
         });
       }
-      const REFRESH_INTERVAL = 60;
-      let secondsLeft = REFRESH_INTERVAL;
-      let isAutoRefreshPaused = sessionStorage.getItem('adminAutoRefreshPaused') === 'true';
-      function updatePauseUI() {
-        const cdEl = document.getElementById('refreshCountdown'), btnEl = document.getElementById('togglePauseBtn');
-        if (isAutoRefreshPaused) {
-          if (cdEl) { cdEl.innerText = '⏸️ 自動更新停止中'; cdEl.classList.add('paused'); }
-          if (btnEl) { btnEl.innerText = '▶️ 再開'; btnEl.classList.add('is-paused'); }
-        } else {
-          if (cdEl) { cdEl.innerText = `🔄 自動更新まで ${secondsLeft}秒`; cdEl.classList.remove('paused'); }
-          if (btnEl) { btnEl.innerText = '⏸️ 一時停止'; btnEl.classList.remove('is-paused'); }
-        }
-      }
-      updatePauseUI();
-      setInterval(() => {
-        if (isAutoRefreshPaused) return;
-        secondsLeft--;
-        const cdEl = document.getElementById('refreshCountdown');
-        if (cdEl) cdEl.innerText = `🔄 自動更新まで ${secondsLeft}秒`;
-        if (secondsLeft <= 0) {
-          const passModal = document.getElementById('passModal'), clockModal = document.getElementById('clockPickerModal');
-          const modalOpen = (passModal && passModal.style.display === 'flex') || (clockModal && clockModal.style.display === 'flex');
-          const activeTag = document.activeElement ? document.activeElement.tagName : '';
-          if (!modalOpen && activeTag !== 'INPUT' && activeTag !== 'SELECT') {
-            if (cdEl) cdEl.innerText = '🔄 同期中...';
-            fetch('/api/sync_from_sheets', { method: 'POST' })
-              .then(() => seamlessRefreshInPlace())
-              .finally(() => { secondsLeft = REFRESH_INTERVAL; updatePauseUI(); });
-          } else { secondsLeft = 15; }
-        }
-      }, 1000);
 
       window.customActions = {
         currentShopId: '{{ current_shop.id }}', targetStaffForPass: '', currentYear: {{ current_year }}, currentMonth: {{ current_month }}, selectedWeekIdx: '{{ selected_week_idx }}',
-        toggleAutoRefreshPause: function() {
-          isAutoRefreshPaused = !isAutoRefreshPaused;
-          sessionStorage.setItem('adminAutoRefreshPaused', isAutoRefreshPaused ? 'true' : 'false');
-          if (!isAutoRefreshPaused) secondsLeft = REFRESH_INTERVAL;
-          updatePauseUI();
-        },
         syncFromSheets: function() {
-          const cdEl = document.getElementById('refreshCountdown');
-          if (cdEl) cdEl.innerText = '🔄 同期中...';
+          const btn = document.getElementById('manualSyncBtn');
+          if (btn) { btn.innerText = '🔄 同期中...'; btn.disabled = true; }
           fetch('/api/sync_from_sheets', { method: 'POST' }).then(res => res.json()).then(data => {
-            if (data.success) seamlessRefreshInPlace().then(() => { secondsLeft = REFRESH_INTERVAL; updatePauseUI(); });
+            if (data.success) return seamlessRefreshInPlace();
             else alert(data.message);
-          }).catch(() => alert("通信エラー"));
+          }).catch(() => alert("通信エラー")).finally(() => {
+            if (btn) { btn.innerText = '🔄 今すぐ最新同期'; btn.disabled = false; }
+          });
         },
         switchAdminTab: function(tabId, btnElement) {
           sessionStorage.setItem('adminActiveTab', tabId);
@@ -1301,7 +1269,6 @@ HTML_TEMPLATE = """
         },
         triggerUpdate: function(staff_name, date) {
           recalculateCountsForDate(date);
-          secondsLeft = REFRESH_INTERVAL;
           const statusEl = document.getElementById('saveStatus');
           if (statusEl) { statusEl.innerText = '⚡ 送信中...'; statusEl.style.color = '#FFA726'; }
           const selVal = document.getElementById(`shift_${staff_name}_${date}`).value;
