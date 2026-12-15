@@ -34,6 +34,21 @@ def normalize_pos(pos_str):
         return 'Y'
     return ''
 
+def start_time_sort_key(time_str):
+    """入り時間のソート用キー（朝5時未満は深夜帯として+24時間扱い、未指定は最後）"""
+    if not time_str or time_str in ('-', '時間指定なし'):
+        return 9999
+    start_part = time_str.split('-')[0].strip() if '-' in time_str else time_str.strip()
+    if ':' not in start_part:
+        return 9999
+    try:
+        h, m = map(int, start_part.split(':'))
+        if h < 5:
+            h += 24
+        return h * 60 + m
+    except:
+        return 9999
+
 def round_time_30min(time_str, mode='in'):
     """30分単位丸め（in: 切り上げ / out: 切り捨て）"""
     if not time_str or ':' not in time_str:
@@ -74,8 +89,8 @@ def format_date_with_weekday(date_str):
         return date_str
 
 DEFAULT_SHOPS = [
-    {'id': 'shop1', 'name': '久留米焼鳥 つかさ 本店', 'short_name': 'つかさ 本店'},
-    {'id': 'shop2', 'name': '久留米焼鳥 つかさ 2号店', 'short_name': 'つかさ 2号店'}
+    {'id': 'shop1', 'name': '久留米焼鳥 つかさ 本店', 'short_name': 'つかさ 本店', 'manager_name': ''},
+    {'id': 'shop2', 'name': '久留米焼鳥 つかさ 2号店', 'short_name': 'つかさ 2号店', 'manager_name': ''}
 ]
 
 DATA_FILE = 'shift_data.json'
@@ -198,14 +213,17 @@ def load_data():
                         'staff_code': code
                     }
 
-                shops_list = default_data['shops']
+                shops_list = [dict(s) for s in default_data['shops']]
                 dl_settings = default_data['deadline_settings'].copy()
                 adm_creds = default_data['admin_credentials'].copy()
                 req_settings = {k: dict(v) for k, v in default_data['required_settings'].items()}
 
                 if set_recs:
                     sd = {str(r['key']): str(r['value']) for r in set_recs if 'key' in r and 'value' in r}
-                    if 'shops_json' in sd: shops_list = json.loads(sd['shops_json'])
+                    if 'shops_json' in sd:
+                        shops_list = json.loads(sd['shops_json'])
+                        for s in shops_list:
+                            s.setdefault('manager_name', '')
                     if 'deadline_first' in sd: dl_settings['deadline_first'] = sd['deadline_first']
                     if 'deadline_second' in sd: dl_settings['deadline_second'] = sd['deadline_second']
                     if 'admin_password' in sd: adm_creds['password'] = sd['admin_password']
@@ -237,6 +255,8 @@ def load_data():
         try:
             with open(DATA_FILE, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+                for s in data.get('shops', []):
+                    s.setdefault('manager_name', '')
                 sdb = data.get('staffs_db', {})
                 for info in sdb.values():
                     info['default_position'] = normalize_pos(info.get('default_position', ''))
@@ -288,7 +308,7 @@ def build_sheet_rows(title, data_copy):
 
 def get_snapshot():
     return {
-        'shops': list(shops),
+        'shops': [dict(s) for s in shops],
         'staffs_db': {k: dict(v) for k, v in staffs_db.items()},
         'required_settings': {k: dict(v) for k, v in required_settings.items()},
         'deadline_settings': dict(deadline_settings),
@@ -545,8 +565,7 @@ window.clockPicker = {
         btn.innerText = valStr;
         btn.classList.add('has-val');
       } else {
-        const emptyLabel = btn.getAttribute('data-empty') || ((target === 'start') ? '開始' : '終了');
-        btn.innerText = emptyLabel;
+        btn.innerText = btn.getAttribute('data-empty') || ((target === 'start') ? '開始' : '終了');
         btn.classList.remove('has-val');
       }
     }
@@ -602,9 +621,14 @@ HTML_TEMPLATE = """
     table { width: 100%; border-collapse: collapse; margin-top: 5px; white-space: nowrap; font-size: 12px; color: #E0E0E0; }
     th, td { border: 1px solid #333; padding: 5px 6px; text-align: center; background: #1E1E1E; }
     th { background-color: #262626; color: #D4AF37; position: sticky; top: 0; z-index: 2; }
+    .shift-table th:first-child, .shift-table td:first-child { position: sticky; left: 0; z-index: 3; background-color: #1E1E1E; box-shadow: 2px 0 5px rgba(0,0,0,0.5); }
+    .shift-table thead th:first-child { z-index: 4; background-color: #262626; }
+    .shift-table tr.manager-row td:first-child { background-color: #262012; border-right: 2px solid #D4AF37; }
+    .shift-table tr.summary-row td:first-child { background-color: #262626; }
     .weekend { background-color: #261111 !important; }
     .staff-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 150px; overflow-y: auto; }
     .staff-chip { background: #262626; border: 1px solid #333; padding: 4px 8px; border-radius: 4px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+    .staff-chip.is-mgr { border-color: #D4AF37; background: #262012; }
     .staff-name-btn { background: none; border: none; padding: 0; color: #E0E0E0; font-weight: bold; cursor: pointer; text-decoration: underline; }
     .wish-box { background: #1A1A1A; padding: 15px; border-radius: 8px; margin-bottom: 20px; border-left: 5px solid #2E7D32; color: #E0E0E0; }
     .admin-tab-menu { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -618,6 +642,7 @@ HTML_TEMPLATE = """
     .wish-item { font-size: 11px; margin: 3px 0; background: #181818; padding: 3px 6px; border-radius: 3px; display: flex; justify-content: space-between; align-items: center; }
     .badge-pending { background: #e67e22; color: #fff; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; }
     .badge-approved { background: #27ae60; color: #fff; padding: 2px 6px; border-radius: 3px; font-size: 10px; font-weight: bold; }
+    .mgr-badge { background: #D4AF37; color: #121212; padding: 1px 5px; border-radius: 3px; font-size: 9px; font-weight: bold; }
     .save-indicator { font-size: 11px; color: #4caf50; background: #1a2e1a; padding: 4px 8px; border-radius: 4px; border: 1px solid #2e7d32; }
     .refresh-indicator { font-size: 11px; color: #64b5f6; background: #152232; padding: 4px 8px; border-radius: 4px; border: 1px solid #1976d2; }
     .refresh-indicator.paused { color: #FFA726; background: #2e2212; border-color: #f57c00; }
@@ -710,7 +735,7 @@ HTML_TEMPLATE = """
         <div id="tab-shift-create" class="admin-tab-content active">
           <div class="no-print" style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
             <div class="card" style="flex: 1; min-width: 260px; margin-bottom: 0;">
-              <h3>バイトスタッフの管理 ({{ current_shop.short_name }} / {{ staffs|length }}名)</h3>
+              <h3>スタッフ管理 ({{ current_shop.short_name }} / {{ staffs|length }}名)</h3>
               <form onsubmit="window.customActions.submitAddStaff(event)" style="flex-direction: row; gap: 4px; flex-wrap: wrap;">
                 <input type="text" id="new_staff_code" placeholder="番号(自動)" style="width: 65px;">
                 <input type="text" id="new_staff_name" placeholder="スタッフ名" required style="flex: 1; min-width: 80px;">
@@ -722,9 +747,10 @@ HTML_TEMPLATE = """
               </form>
               <div class="staff-grid">
                 {% for staff, info in staffs.items() %}
-                <div class="staff-chip">
+                {% set is_mgr = (staff == current_shop.get('manager_name', '')) %}
+                <div class="staff-chip {% if is_mgr %}is-mgr{% endif %}">
                   <button type="button" class="staff-name-btn" onclick="window.customActions.openPassModal('{{ staff }}', {{ info.hourly_wage }}, '{{ info.default_position }}', '{{ info.staff_code }}')">
-                    <span style="color:#64b5f6; font-size:10px;">No.{{ info.staff_code }}</span> {{ staff }} <span style="font-size: 10px; color: #D4AF37;">[{{ info.default_position or '-' }}]</span>
+                    {% if is_mgr %}<span class="mgr-badge">👑店長</span> {% endif %}<span style="color:#64b5f6; font-size:10px;">No.{{ info.staff_code }}</span> {{ staff }} <span style="font-size: 10px; color: #D4AF37;">[{{ info.default_position or '-' }}]</span>
                   </button>
                   <button onclick="window.customActions.deleteStaff('{{ staff }}')" class="btn-danger" style="padding: 1px 4px; font-size: 9px;">削除</button>
                 </div>
@@ -787,9 +813,10 @@ HTML_TEMPLATE = """
             </div>
             <div class="wish-card-grid">
               {% for staff, info in staffs.items() %}
+              {% set is_mgr = (staff == current_shop.get('manager_name', '')) %}
               <div class="wish-card">
                 <div class="wish-card-header">
-                  <span>👤 {{ staff }} <small style="color:#64b5f6;">(No.{{ info.staff_code }})</small></span>
+                  <span>{% if is_mgr %}<span class="mgr-badge">店長</span> {% else %}👤 {% endif %}{{ staff }} <small style="color:#64b5f6;">(No.{{ info.staff_code }})</small></span>
                 </div>
                 {% set staff_wishes = [] %}
                 {% for w in wishes %}{% if w.staff_name == staff %}{% set _ = staff_wishes.append(w) %}{% endif %}{% endfor %}
@@ -814,7 +841,7 @@ HTML_TEMPLATE = """
 
           {% macro render_table(days_list, tbl_id) %}
           <div class="table-responsive" data-scroll-key="{{ tbl_id }}">
-            <table>
+            <table class="shift-table">
               <thead>
                 <tr>
                   <th>名前</th>
@@ -825,8 +852,12 @@ HTML_TEMPLATE = """
               </thead>
               <tbody>
                 {% for staff, s_info in staffs.items() %}
-                <tr>
-                  <td><small style="color:#64b5f6;">No.{{ s_info.staff_code }}</small> {{ staff }}<br><small style="color: #D4AF37; font-weight: bold;">[{{ s_info.default_position or '-' }}]</small></td>
+                {% set is_mgr = (staff == current_shop.get('manager_name', '')) %}
+                <tr class="{% if is_mgr %}manager-row{% endif %}">
+                  <td>
+                    {% if is_mgr %}<span class="mgr-badge">👑店長</span> {% endif %}<small style="color:#64b5f6;">No.{{ s_info.staff_code }}</small> <strong>{{ staff }}</strong><br>
+                    <small style="color: #D4AF37; font-weight: bold;">[{{ s_info.default_position or '-' }}]</small>
+                  </td>
                   {% for day_info in days_list %}
                     {% set current_shift = namespace(val='-', start='', end='') %}
                     {% for s in shifts %}
@@ -863,7 +894,7 @@ HTML_TEMPLATE = """
                 </tr>
                 {% endfor %}
 
-                <tr style="background: #262626; border-top: 2px solid #D4AF37;">
+                <tr class="summary-row" style="background: #262626; border-top: 2px solid #D4AF37;">
                   <td style="font-weight: bold; font-size: 11px;">現在の人員<br><small style="color: #888;">(過不足)</small></td>
                   {% for day_info in days_list %}
                   {% set req = requirements.get(day_info.weekday, {'K':0, 'F':0, 'Y':0}) %}
@@ -1028,7 +1059,7 @@ HTML_TEMPLATE = """
                   {% set summary = admin_staff_summaries.get(staff, {'days': 0, 'hours': 0.0, 'pay': 0}) %}
                   <tr>
                     <td style="color:#64b5f6; font-weight:bold;">{{ info.staff_code }}</td>
-                    <td><strong>{{ staff }}</strong></td>
+                    <td><strong>{{ staff }}</strong>{% if staff == current_shop.get('manager_name', '') %} <span class="mgr-badge">店長</span>{% endif %}</td>
                     <td><strong>{{ info.default_position or '-' }}</strong></td>
                     <td>{{ info.hourly_wage }} 円</td>
                     <td>{{ summary.days }} 日</td>
@@ -1358,11 +1389,11 @@ SETTINGS_TEMPLATE = """
     aside { width: 180px; background: #1E1E1E; padding: 15px; border-radius: 8px; }
     aside h2 { color: #D4AF37; font-size: 15px; border-bottom: 1px solid #D4AF37; padding-bottom: 6px; margin-top: 0; }
     aside a { color: #E0E0E0; text-decoration: none; display: block; padding: 6px; margin-top: 5px; border-radius: 4px; font-size: 13px; }
-    .card { background: #1E1E1E; padding: 20px; border-radius: 8px; width: 380px; max-width: 100%; border-left: 5px solid #D4AF37; margin-bottom: 15px; box-sizing: border-box; }
-    input, button { padding: 8px; margin-top: 6px; width: 100%; box-sizing: border-box; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; font-size: 13px; }
+    .card { background: #1E1E1E; padding: 20px; border-radius: 8px; width: 400px; max-width: 100%; border-left: 5px solid #D4AF37; margin-bottom: 15px; box-sizing: border-box; }
+    input, select, button { padding: 8px; margin-top: 6px; width: 100%; box-sizing: border-box; background: #262626; color: white; border: 1px solid #333; border-radius: 4px; font-size: 13px; }
     button { background: #D4AF37; color: #121212; border: none; font-weight: bold; cursor: pointer; margin-top: 10px; }
-    .shop-edit-box { background: #262626; border: 1px solid #3a3a3a; padding: 10px; border-radius: 6px; margin-bottom: 10px; }
-    .shop-edit-label { font-size: 11px; color: #aaa; display: block; margin-top: 4px; }
+    .shop-edit-box { background: #262626; border: 1px solid #3a3a3a; padding: 12px; border-radius: 6px; margin-bottom: 12px; }
+    .shop-edit-label { font-size: 11px; color: #aaa; display: block; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -1372,7 +1403,7 @@ SETTINGS_TEMPLATE = """
       <aside><h2>メニュー</h2><a href="/">📊 シフト・勤怠管理</a><a href="/admin/settings" style="background:#D4AF37; color:#121212; font-weight:bold;">⚙️ 店舗・パス設定</a></aside>
       <div style="display:flex; flex-direction:column; gap:15px;">
         <div class="card">
-          <h3 style="color:#D4AF37; margin-top:0;">🏪 既存店舗名の変更</h3>
+          <h3 style="color:#D4AF37; margin-top:0;">🏪 既存店舗・店長の設定</h3>
           {% for s in shops %}
           <div class="shop-edit-box">
             <div style="font-size:11px; color:#64b5f6; font-weight:bold;">店舗ID: {{ s.id }}</div>
@@ -1380,7 +1411,18 @@ SETTINGS_TEMPLATE = """
             <input type="text" id="edit_sn_{{ s.id }}" value="{{ s.name }}" style="margin-top:2px; background:#181818;">
             <label class="shop-edit-label">店舗略称（見出し・ボタン用）:</label>
             <input type="text" id="edit_short_n_{{ s.id }}" value="{{ s.short_name }}" style="margin-top:2px; background:#181818;">
-            <button type="button" onclick="updateShopInfo('{{ s.id }}')" style="margin-top:8px; padding:6px; font-size:12px;">💾 この店舗名の変更を保存</button>
+            <label class="shop-edit-label" style="color:#D4AF37; font-weight:bold;">👑 店長指定（シフト表・出勤一覧の最上段に表示）:</label>
+            <select id="edit_mgr_{{ s.id }}" style="margin-top:2px; background:#181818; border-color:#D4AF37;">
+              <option value="">-- 店長未指定 --</option>
+              {% for st_name, st_info in staffs_db.items() %}
+                {% if st_info.get('shop_id', 'shop1') == s.id %}
+                <option value="{{ st_name }}" {% if s.get('manager_name', '') == st_name %}selected{% endif %}>
+                  No.{{ st_info.staff_code }} {{ st_name }} [{{ st_info.default_position or '-' }}]
+                </option>
+                {% endif %}
+              {% endfor %}
+            </select>
+            <button type="button" onclick="updateShopInfo('{{ s.id }}')" style="margin-top:10px; padding:7px; font-size:12px;">💾 この店舗の設定を保存</button>
           </div>
           {% endfor %}
 
@@ -1409,10 +1451,11 @@ SETTINGS_TEMPLATE = """
     function updateShopInfo(shopId) {
       const name = document.getElementById('edit_sn_' + shopId).value.trim();
       const shortName = document.getElementById('edit_short_n_' + shopId).value.trim();
+      const managerName = document.getElementById('edit_mgr_' + shopId).value.trim();
       if (!name || !shortName) { alert('店舗名と店舗略称の両方を入力してください'); return; }
       fetch('/api/update_shop', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ shop_id: shopId, shop_name: name, short_name: shortName })
+        body: JSON.stringify({ shop_id: shopId, shop_name: name, short_name: shortName, manager_name: managerName })
       }).then(r => r.json()).then(d => { alert(d.message); if (d.success) location.reload(); }).catch(() => alert('通信エラー'));
     }
     function addNewShop(e) {
@@ -1635,6 +1678,7 @@ STAFF_TEMPLATE = """
     .dm-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; }
     .dm-member { background: #262626; border: 1px solid #333; border-radius: 6px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
     .dm-member.is-me { border-color: #D4AF37; background: rgba(212, 175, 55, 0.12); }
+    .dm-member.is-mgr { border-left: 3px solid #D4AF37; }
     .pos-tag { font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px; }
     .pos-K { background: rgba(244, 67, 54, 0.22); color: #ff8a80; border: 1px solid #c62828; }
     .pos-F { background: rgba(33, 150, 243, 0.22); color: #82b1ff; border: 1px solid #1565c0; }
@@ -1826,16 +1870,16 @@ STAFF_TEMPLATE = """
       }
       const label = formatDateLabelFallback(dateStr);
       const members = dailyMembersMap[dateStr] || [];
-      let kCnt = 0, fCnt = 0, yCnt = 0;
+      let kCnt = 0, yCnt = 0, fCnt = 0;
       members.forEach(m => {
         const s = m.shift || '';
         if (s === 'K') kCnt++;
-        else if (s === 'F') fCnt++;
         else if (s === 'Y') yCnt++;
+        else if (s === 'F') fCnt++;
       });
 
       const posBreakdown = members.length > 0
-        ? `<span style="color:#aaa; font-size:11px; margin-left:6px;">(K:${kCnt} / F:${fCnt} / Y:${yCnt})</span>`
+        ? `<span style="color:#aaa; font-size:11px; margin-left:6px;">(K:${kCnt} / Y:${yCnt} / F:${fCnt})</span>`
         : '';
 
       let selfNote = '';
@@ -1882,9 +1926,10 @@ STAFF_TEMPLATE = """
           else if (posShort === 'Y') posClass = 'pos-Y';
 
           const item = document.createElement('div');
-          item.className = 'dm-member' + (isMe ? ' is-me' : '');
+          item.className = 'dm-member' + (isMe ? ' is-me' : '') + (m.is_manager ? ' is-mgr' : '');
           item.innerHTML = `
             <div>
+              ${m.is_manager ? '<span style="font-size:10px; background:#D4AF37; color:#121212; font-weight:bold; padding:1px 5px; border-radius:4px; margin-right:5px;">👑店長</span>' : ''}
               <strong>${m.name}</strong>
               ${isMe ? '<span style="font-size:10px; color:#D4AF37; margin-left:4px;">(あなた)</span>' : ''}
               ${posShort ? `<span class="pos-tag ${posClass}">${posShort}</span>` : ''}
@@ -1954,7 +1999,11 @@ def index():
     week_idx = request.args.get('week_idx', 'all')
     tc_view = request.args.get('tc_view', 'today')
 
-    shop_staffs = {k: v for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']}
+    manager_name = current_shop.get('manager_name', '')
+    raw_shop_staffs = [(k, v) for k, v in staffs_db.items() if v.get('shop_id', 'shop1') == current_shop['id']]
+    raw_shop_staffs.sort(key=lambda item: (0 if item[0] == manager_name else 1))
+    shop_staffs = dict(raw_shop_staffs)
+
     shop_wishes = [w for w in wishes_data if w.get('shop_id', 'shop1') == current_shop['id']]
     shop_shifts = [s for s in shifts_data if s.get('shop_id', 'shop1') == current_shop['id']]
 
@@ -2073,7 +2122,7 @@ def clock_mode():
 def admin_settings():
     if not session.get('is_admin'):
         return redirect('/')
-    return render_template_string(SETTINGS_TEMPLATE, shops=shops, clock_pin=admin_credentials.get('clock_pin', '0000'))
+    return render_template_string(SETTINGS_TEMPLATE, shops=shops, staffs_db=staffs_db, clock_pin=admin_credentials.get('clock_pin', '0000'))
 
 @app.route('/clock')
 def clock_page():
@@ -2110,7 +2159,10 @@ def staff_portal():
 
     s_info = staffs_db[staff_name]
     shop_id = s_info.get('shop_id', 'shop1')
-    shop_name = next((s['name'] for s in shops if s['id'] == shop_id), '店舗')
+    current_shop_obj = next((s for s in shops if s['id'] == shop_id), {'name': '店舗', 'manager_name': ''})
+    shop_name = current_shop_obj.get('name', '店舗')
+    manager_name = current_shop_obj.get('manager_name', '')
+
     now_jst = get_now_jst()
     biz_today = get_business_date(now_jst)
     year = int(request.args.get('year', now_jst.year))
@@ -2133,8 +2185,19 @@ def staff_portal():
         daily_members.setdefault(d, []).append({
             'name': m_name,
             'shift': m_pos,
-            'time': tm if (tm and tm != '-') else '時間指定なし'
+            'time': tm if (tm and tm != '-') else '時間指定なし',
+            'is_manager': (m_name == manager_name)
         })
+
+    # 並び順：店長が一番上 -> K -> Y -> F -> 入り時間が早い順
+    pos_order = {'K': 1, 'Y': 2, 'F': 3}
+    for d in daily_members:
+        daily_members[d].sort(key=lambda m: (
+            0 if m['is_manager'] else 1,
+            pos_order.get(m['shift'], 9),
+            start_time_sort_key(m['time']),
+            m['name']
+        ))
 
     date_labels[biz_today] = format_date_with_weekday(biz_today)
 
@@ -2321,7 +2384,12 @@ def api_delete_staff():
     name = request.json.get('name', '')
     if name in staffs_db:
         del staffs_db[name]
-        save_data(immediate=True, targets=['Staff'])
+        settings_changed = False
+        for s in shops:
+            if s.get('manager_name') == name:
+                s['manager_name'] = ''
+                settings_changed = True
+        save_data(immediate=True, targets=['Staff', 'Settings'] if settings_changed else ['Staff'])
         return jsonify({'success': True, 'message': f'「{name}」さんを削除しました'})
     return jsonify({'success': False, 'message': '見つかりません'})
 
@@ -2365,7 +2433,7 @@ def apply_wish_record(shop_id, staff_name, date_str, wish_shift, wish_time):
     if wish_shift == '希望休':
         shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': '希望休', 'time': ''})
     else:
-        tm = wish_time if (wish_time and wish_time != '-' and '-' in wish_time and wish_time != '-') else '17:00-'
+        tm = wish_time if (wish_time and wish_time != '-' and '-' in wish_time) else '17:00-'
         shifts_data.append({'shop_id': shop_id, 'staff_name': staff_name, 'date': date_str, 'shift': '出勤', 'time': tm})
 
 @app.route('/api/apply_one_wish', methods=['POST'])
@@ -2547,15 +2615,16 @@ def api_update_shop():
         if s['id'] == sid:
             s['name'] = data.get('shop_name', s['name'])
             s['short_name'] = data.get('short_name', s['short_name'])
+            s['manager_name'] = data.get('manager_name', '').strip()
             save_data(immediate=True, targets=['Settings'])
-            return jsonify({'success': True, 'message': '店舗情報を更新しました'})
+            return jsonify({'success': True, 'message': '店舗情報と店長設定を保存しました'})
     return jsonify({'success': False, 'message': '店舗が見つかりません'})
 
 @app.route('/api/add_shop', methods=['POST'])
 def api_add_shop():
     data = request.json
     new_id = f"shop{len(shops) + 1}_{int(time.time()) % 1000}"
-    shops.append({'id': new_id, 'name': data.get('shop_name', ''), 'short_name': data.get('short_name', '')})
+    shops.append({'id': new_id, 'name': data.get('shop_name', ''), 'short_name': data.get('short_name', ''), 'manager_name': ''})
     save_data(immediate=True, targets=['Settings'])
     return jsonify({'success': True, 'message': '新しい店舗を追加しました'})
 
